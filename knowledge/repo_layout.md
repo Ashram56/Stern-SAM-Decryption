@@ -50,6 +50,7 @@ Two principles decide where a file goes:
 │   ├── ghidra/                  export / setup scripts, run_ghidra.sh, seeds, signatures
 │   ├── audit/ dmd/ sound/ flow/ extractors per area (flat is fine for a small game)
 │   └── emu/ (or pinmame/)       emulator patches and capture harness: only produce traces/
+├── archive/<version>/      files of ANOTHER ROM version kept for comparison (e.g. archive/v100/docs/flow/, archive/v100/rom_data/); never a source of 1.09c facts
 ├── tests/                  pytest / unittest on the tools and the tables
 ├── scripts/                install and run kit (agent F), only when it lives in this repository
 ├── .github/workflows/      CI (default branch + manual only)
@@ -145,3 +146,7 @@ State as read on 2026-11-26 (default or working branch). The SAM column comes fr
 - `--layout-strict`: the `layout:` warnings become failures. Use it on every **new** game repository from its first commit; existing repositories migrate at the owner's pace.
 
 Last updated 2026-11-26 (created from the SAM, Whitestar and WPC repositories).
+
+
+## Archive of another ROM version
+When a game is rebased on another ROM version, the files that still carry the old version's addresses move to `archive/<version>/` (same sub-paths), with a `README.md` saying so. `check_strict_rule.py` fails when a current document (outside `archive/`, `ghidra/`, `listings/`) cites a path under `archive/` on a line that does not name the version ("V1.00"), and accepts a rebased `rom_data/<version>/dmd_durations.csv` when the root file is archived. Learned on Medieval Madness: three notes were built from V1.00 tables left at the root and taken for 1.09c.
