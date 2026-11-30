@@ -6,7 +6,8 @@
 Checks (each failure is printed as FAIL, heuristics as WARN):
   1. CLAUDE.md carries the rule and the working rules 6-7 (no "I continue" turn ends, 15-minute reports).
   2. docs/boards_inventory.md exists, lists every board with its own CPU/MCU/ROM, and every row is "complet" (an absent board may be excused by an owner-approved line of docs/board_exceptions.md).
-  3. No data file declares a PinMAME / trace / capture / emulation / render source, unless the path is
+  3. No data file declares a PinMAME / trace / capture / emulation / render source (a source that starts with "replay" and names no PinMAME / MAME is
+     a replay of the ROM's own code, accepted: knowledge/rom_replay.md), unless the path is
      listed in docs/pinmame_waivers.md with "approved by Vincent <date>" (last resort, owner asked first).
      Declared = CSV column source|origin|provenance (or a column ending in _source), JSON key of that name or a
      "capture" key, a "source:" line or a "captured / measured / recorded in the emulator" comment in the first
@@ -27,6 +28,8 @@ MARKERS = (MARKER, "Never end a turn by announcing", "progress report at least e
 STATES = {"complet": "complet", "complete": "complet", "partiel": "partiel", "partial": "partiel", "absent": "absent"}
 FIELDS = {"source", "origin", "provenance", "src"}
 BAD = re.compile(r"pinmame|trace|capture|emulat|render|screenshot|observed in (?:play|the emulator)", re.I)
+REPLAY = re.compile(r"^\s*replay\b", re.I)   # owner 2026-11-30: running the ROM's own code in a CPU emulator (knowledge/rom_replay.md)
+NOT_REPLAY = re.compile(r"pinmame|\bmame\b|libpinmame|screenshot", re.I)
 CAPTURED = re.compile(r"(?:captured|measured|recorded|rendered)\s+(?:in|from|with)\s+(?:the\s+)?(?:emulator|pinmame|libpinmame)", re.I)
 
 
@@ -153,6 +156,8 @@ def check_sources(root):
         if os.path.getsize(p) > 50_000_000:
             continue
         for v in declared_sources(p):
+            if REPLAY.match(v) and not NOT_REPLAY.search(v):
+                continue   # a replay of the ROM's own code, not a capture
             if BAD.search(v):
                 if any(rel == w or rel.startswith(w + "/") for w in ok):
                     break
