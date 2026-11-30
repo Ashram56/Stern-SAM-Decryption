@@ -80,7 +80,7 @@ the same day).
    or firmware (main, DMD, sound, anything else), with its ROM and a state `complet` / `partiel` / `absent`; decompile main ROM and
    every board until all are `complet` (Ghidra: section 3.1). The code must cover scores, displays, inserts, coils and sounds; every datum
    the code sends that you do not understand is traced to its destination and function. No rule, value, image or DMD render comes from a
-   PinMAME capture or trace (they confirm only); a last-resort exception needs the owner's prior approval, recorded in
+   PinMAME capture or trace (they confirm only); a **replay** of the ROM's own code in a CPU emulator (Unicorn or equivalent, calls logged, source labelled `replay`: [knowledge/rom_replay.md](../knowledge/rom_replay.md)) is allowed; a last-resort exception needs the owner's prior approval, recorded in
    `docs/pinmame_waivers.md`. Deliver the visual diagram (one ROM address per node) before C codes. Check with
    `tools/strict_rule/check_strict_rule.py` (copy into the game repo as `tools/check_strict_rule.py`). Any file still built from
    a capture says so where the check reads it (a `source` / `*_source` column or key, a `capture` key, or a header
