@@ -185,7 +185,7 @@ def check_diagram(root):
 ROM_EXT = (".rom", ".bin", ".zip", ".nv", ".7z", ".snd")
 ROM_RE = re.compile(r"\.[au]\d{1,2}$|\.\d{3}$", re.I)       # lotr.a00, lotr-u7.101 (not .csv/.md)
 STD_TOP = {"docs", "ghidra", "listings", "rom_data", "traces", "scenarios", "dmd", "sounds", "shows", "vpx", "tools",
-           "tests", "game", "scripts", "rom", ".github"}
+           "tests", "game", "scripts", "rom", ".github", "archive"}
 LEGACY_TOP = {"mpf": "game/", "rules": "docs/rules/", "io": "rom_data/io/", "mpf_package": "game/ or dmd/ + sounds/ + shows/",
               "work": "docs/ or scratch (not versioned)"}
 GITIGNORE_ROM = ("*.rom", "*.zip")
@@ -251,6 +251,9 @@ DUR_METHODS = ("exec_hooked", "static_path", "both")
 def check_durations(root):
     """knowledge/dmd_animation_durations.md: rom_data/dmd_durations.csv, one normalised row per DMD animation."""
     p = os.path.join(root, "rom_data", "dmd_durations.csv")
+    for sub in ("v109c",):   # a rebased version (rom_data/<version>/) replaces the root file when the root one is archived
+        if not os.path.isfile(p) and os.path.isfile(os.path.join(root, "rom_data", sub, "dmd_durations.csv")):
+            p = os.path.join(root, "rom_data", sub, "dmd_durations.csv")
     rd = os.path.join(root, "rom_data")
     if not os.path.isfile(p):
         has = os.path.isdir(rd) and any(re.match(r"dmd_(?:.*effects.*|deff.*|animations)\.csv$", n) for n in os.listdir(rd))
@@ -331,8 +334,28 @@ def _tick_ms(root, game, board=""):
     return None
 
 
+ARCHIVE_REF = re.compile(r"archive/v\d+")
+
+def check_archive_refs(root):
+    """Files moved to archive/<version>/ hold the numbering of ANOTHER ROM version: a current document may cite them only on a line that says which version it is (V1.00, ...)."""
+    out = []
+    for p in walk(root):
+        rel = os.path.relpath(p, root).replace(os.sep, "/")
+        if rel.startswith(("archive/", "ghidra/", "listings/")) or not rel.endswith((".md", ".py", ".csv", ".sh")):
+            continue
+        try:
+            lines = open(p, encoding="utf-8", errors="replace").read().splitlines()
+        except OSError:
+            continue
+        for n, line in enumerate(lines, 1):
+            m = ARCHIVE_REF.search(line)
+            if m and not re.search(r"\bV?1\.00\b|\bV\d\.\d|other version|old version", line, re.I):
+                out.append(f"archive: {rel}:{n} cites {m.group(0)}/ without naming the version it belongs to (write e.g. 'V1.00')")
+    return out
+
+
 def run(root, layout_strict=False):
-    fails = check_rule_text(root) + check_inventory(root) + check_sources(root) + check_diagram(root) + check_roms(root)
+    fails = check_archive_refs(root) + check_rule_text(root) + check_inventory(root) + check_sources(root) + check_diagram(root) + check_roms(root)
     warns = warnings(root) + layout_warnings(root)
     df, dw = check_durations(root)
     fails, warns = fails + df, warns + dw + check_tick_sources(root)
