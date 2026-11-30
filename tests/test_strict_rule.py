@@ -88,6 +88,13 @@ class T(unittest.TestCase):
             fails, _ = c.run(d, layout_strict=True)
             self.assertTrue(any(m.startswith("layout:") for m in fails))
 
+    def test_replay_source_accepted_but_pinmame_replay_not(self):
+        base = {"game/a.py": "x", "docs/functional_diagram.md": "0x8000"}
+        ok = self.good(**dict(base, **{"game/d.csv": "id,source\n1,replay tools/replay_x.py entry 3a:4a1b\n"}))
+        self.assertEqual([x for x in self.run_(ok) if "emulator capture" in x], [])
+        bad = self.good(**dict(base, **{"game/d.csv": "id,source\n1,replay of a PinMAME run\n"}))
+        self.assertTrue([x for x in self.run_(bad) if "emulator capture" in x])
+
     def test_dmd_tick_external_warns(self):
         with tempfile.TemporaryDirectory() as d:
             mk(d, self.good(**{"rom_data/dmd_tick.csv": "game,board,base_hz_source,tick_ms\ng,main,external (PinMAME),16.4\n"}))
