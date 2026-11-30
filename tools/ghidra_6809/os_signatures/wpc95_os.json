@@ -1,0 +1,136 @@
+{
+ "maxi": 24,
+ "mini": 5,
+ "sigs": {
+  "0b7aab73b60b4f5d98268ae5b467c73ec78a1a89": {
+   "game": "MM_1.09c",
+   "instructions": 18,
+   "name": "score_bcd_add"
+  },
+  "10dc170d9808c27e6544a23aa0242321a06ed986": {
+   "game": "MM_1.09c",
+   "instructions": 16,
+   "name": "task_create_b"
+  },
+  "1b2e1495fb9956ac5ad9ca8571bb53a8eff71adc": {
+   "game": "MM_1.09c",
+   "instructions": 8,
+   "name": "switch_gate"
+  },
+  "1c89bd87c73ff1e67a19bee1d3cba0ad95dd98b6": {
+   "game": "MM_1.09c",
+   "instructions": 8,
+   "name": "clear_bytes"
+  },
+  "2e8f62e92cb8edb09a69f04f2943cfe50a1fc04c": {
+   "game": "MM_1.09c",
+   "instructions": 13,
+   "name": "score_add"
+  },
+  "2fced876868569fe1030213939bb69e11a4dc5ea": {
+   "game": "MM_1.09c",
+   "instructions": 11,
+   "name": "bin_to_bcd"
+  },
+  "43756131086bab1d6561dbe7aba859d4bc3cf343": {
+   "game": "MM_1.09c",
+   "instructions": 7,
+   "name": "effect_start_a"
+  },
+  "4f1db81d0fb81e46c63e9d93431462b9d2a0c372": {
+   "game": "MM_1.09c",
+   "instructions": 13,
+   "name": "task_sleep_join"
+  },
+  "54fdbe3ddcf319bcde7042554dcca8330912b154": {
+   "game": "MM_1.09c",
+   "instructions": 11,
+   "name": "far_jump"
+  },
+  "6347dae9db11fac66c686b4a2378b3aed92a6f36": {
+   "game": "MM_1.09c",
+   "instructions": 19,
+   "name": "task_create"
+  },
+  "716a9747f3f52c8e8449957fcdfaab0b998f89b1": {
+   "game": "MM_1.09c",
+   "instructions": 22,
+   "name": "far_call"
+  },
+  "7a399c31e680ae834d2c94dc90c6df29c61326ce": {
+   "game": "MM_1.09c",
+   "instructions": 19,
+   "name": "display_update_request"
+  },
+  "7b3dca35e199095cb07d780ee387b6d7beb9cfb1": {
+   "game": "MM_1.09c",
+   "instructions": 16,
+   "name": "task_create_a"
+  },
+  "966fee19bf5d546851c8568e9f40032585808598": {
+   "game": "MM_1.09c",
+   "instructions": 8,
+   "name": "audit_increment"
+  },
+  "ad3aa7a1889713ff894c09cb0b5eedbd7ebaca2c": {
+   "game": "MM_1.09c",
+   "instructions": 11,
+   "name": "task_sleep"
+  },
+  "ae931e0948f3c52c0b9bd714b95601f1e85bdae1": {
+   "game": "MM_1.09c",
+   "instructions": 15,
+   "name": "score_gate"
+  },
+  "b55f67ffecc0a44655b032ee6391f6160588d00b": {
+   "game": "MM_1.09c",
+   "instructions": 13,
+   "name": "text_printf"
+  },
+  "c3d9a9c6329c3790235631e248d890999d0c79b4": {
+   "game": "MM_1.09c",
+   "instructions": 9,
+   "name": "task_timed_start"
+  },
+  "c84f0c6253849195b6b13286b7a9cea799e5b7e1": {
+   "game": "MM_1.09c",
+   "instructions": 5,
+   "name": "ffec_test"
+  },
+  "ca8fafe069b4adeef717a2f1574030ca86a6dea0": {
+   "game": "MM_1.09c",
+   "instructions": 6,
+   "name": "lamp_group_start"
+  },
+  "cee8988abf86f8b9b6c4aabf8531c35368c7dbf3": {
+   "game": "MM_1.09c",
+   "instructions": 6,
+   "name": "copy_bytes"
+  },
+  "d17cd40d1c934b2d322ced3be9d49731a5bad2e1": {
+   "game": "MM_1.09c",
+   "instructions": 8,
+   "name": "effect_wait_first"
+  },
+  "ee6cda6adfce3667bae4c925bd52c80599e5699f": {
+   "game": "MM_1.09c",
+   "instructions": 21,
+   "name": "scheduler_idle"
+  },
+  "efcd8e2ecf0749d15c7c661a1cc9020a3406297d": {
+   "game": "MM_1.09c",
+   "instructions": 6,
+   "name": "effect_start"
+  },
+  "f40e879f3cdf8deed5012db105d35e7a9d720e23": {
+   "game": "MM_1.09c",
+   "instructions": 7,
+   "name": "score_record_addr"
+  },
+  "f8f31414ceed96f763b3067adb09248f4f8af634": {
+   "game": "MM_1.09c",
+   "instructions": 6,
+   "name": "sound_item_start"
+  }
+ }
+}

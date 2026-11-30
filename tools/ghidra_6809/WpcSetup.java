@@ -1,0 +1,130 @@
+// Pre-script for banked 6809 pinball ROMs (Williams WPC, Stern Whitestar). Args: ROM_FILE [INLINE_CSV [LABELS_CSV [SEEDS_CSV]]]
+// INLINE_CSV is written by wpc_analyze.py: target,inline_bytes|jumpN,calls,source,ptr_offset (ptr_offset = offset of an inline far pointer addr16+bank: far call, task create ...).
+// SEEDS_CSV rows whose 3rd column starts with "table" are applied by WpcSeeds.java after the analysis (only in territory nothing else decoded).
+// Map (PinMAME wpc.c): RAM 0x0000-0x2fff, DMD windows 0x3800-0x3bff, RAM 0x3c00-0x3faf, WPC ASIC 0x3fb0-0x3fff,
+// banked ROM 0x4000-0x7fff (bank register 0x3ffc; bank B = file (B-0x20)*0x4000 for a 512 KB ROM), fixed 0x8000-0xffff = last 32 KB.
+// Far call: JSR $88F5 ; .dw target ; .db bank. INLINE_CSV: lines `target_hex,n` = routines in the fixed area that take n inline bytes.
+import ghidra.app.script.GhidraScript;
+import ghidra.program.model.address.*;
+import ghidra.program.model.data.*;
+import ghidra.program.model.listing.*;
+import ghidra.program.model.mem.*;
+import ghidra.program.model.symbol.*;
+import java.io.*;
+import java.nio.file.*;
+import java.util.*;
+
+public class WpcSetup extends GhidraScript {
+  Memory mem; AddressSpace sp; byte[] rom; Map<Integer, Address> bankBase = new TreeMap<>(); Map<Integer, Integer> inl = new HashMap<>(); Map<Integer, Integer> ptrOff = new HashMap<>(); Map<Integer, String> wname = new HashMap<>(); Set<Integer> noret = new HashSet<>();
+  Address a(int v) { return sp.getAddress(v); }
+  int fileOff(int bank) { return rom.length - 0x10000 - (0x40 - bank) * 0x4000 + 0x8000; }
+  public void run() throws Exception {
+    String[] args = getScriptArgs();
+    rom = Files.readAllBytes(Paths.get(args[0]));
+    mem = currentProgram.getMemory(); sp = currentProgram.getAddressFactory().getDefaultAddressSpace();
+    for (MemoryBlock b : mem.getBlocks()) mem.removeBlock(b, monitor);
+    MemoryBlock ram = mem.createUninitializedBlock("RAM", a(0x0000), 0x3fb0, false); ram.setWrite(true); ram.setExecute(false);
+    MemoryBlock io = mem.createUninitializedBlock("WPC_IO", a(0x3fb0), 0x50, false); io.setWrite(true); io.setVolatile(true);
+    mem.createInitializedBlock("FIXED", a(0x8000), new ByteArrayInputStream(rom, rom.length - 0x8000, 0x8000), 0x8000, monitor, false);
+    int firstBank = 0x40 - rom.length / 0x4000;
+    for (int bk = firstBank; bk < 0x3e; bk++) {
+      int o = (bk - firstBank) * 0x4000; boolean empty = true;
+      for (int i = 0; i < 0x4000 && empty; i++) if ((rom[o + i] & 0xff) != 0xff && !(i == 0)) empty = false;
+      if (empty) continue;
+      MemoryBlock b = mem.createInitializedBlock(String.format("BANK%02X", bk), a(0x4000), new ByteArrayInputStream(rom, o, 0x4000), 0x4000, monitor, true);
+      b.setWrite(false); bankBase.put(bk, b.getStart());
+    }
+    if (args.length > 1 && !args[1].equals("-")) for (String line : Files.readAllLines(Paths.get(args[1]))) {
+      String[] p = line.split(","); if (p.length < 2 || p[0].startsWith("target")) continue;
+      String v = p[1].trim(); int tg = Integer.parseInt(p[0].trim(), 16);
+      if (p.length > 5 && !p[5].trim().isEmpty()) wname.put(tg, p[5].trim());
+      if (p.length > 4 && !p[4].trim().isEmpty() && !p[4].trim().equals("-")) ptrOff.put(tg, Integer.parseInt(p[4].trim()));
+      if (v.startsWith("jump")) { noret.add(tg); inl.put(tg, Integer.parseInt(v.substring(4))); } // far jump: n inline bytes, never returns
+      else inl.put(tg, v.equals("var") ? -1 : Integer.parseInt(v));
+    }
+    Listing l = currentProgram.getListing();
+    for (Map.Entry<Integer, String> e : wname.entrySet()) createLabel(a(e.getKey()), e.getValue(), true);
+    // inline-argument call sites (far call and others) in every ROM block. Three passes, before any other
+    // disassembly: (1) find the sites, (2) mark every site's inline bytes as data, (3) disassemble each site with
+    // its fall-through moved past the data. Marking all the data first matters: disassembling one site flows into
+    // the next ones, and a site whose argument bytes were already decoded as code could not be fixed any more
+    // (the old one-pass loop lost most sites of a handler after the first; T2 2026-11-21).
+    int sites = 0; Set<String> targets = new TreeSet<>(); List<Address> siteAt = new ArrayList<>(); List<Integer> siteN = new ArrayList<>(); List<Integer> siteT = new ArrayList<>();
+    for (MemoryBlock b : mem.getBlocks()) {
+      if (!b.isInitialized()) continue;
+      byte[] buf = new byte[(int) b.getSize()]; b.getBytes(b.getStart(), buf);
+      for (int o = 0; o + 6 <= buf.length; o++) {
+        if ((buf[o] & 0xff) != 0xbd) continue;
+        int t = ((buf[o + 1] & 0xff) << 8) | (buf[o + 2] & 0xff); Integer n = inl.get(t); if (n == null) continue;
+        Integer po = ptrOff.get(t);
+        if (po != null && o + 3 + po + 3 <= buf.length) {
+          int ta = ((buf[o + 3 + po] & 0xff) << 8) | (buf[o + 4 + po] & 0xff); int tb = buf[o + 5 + po] & 0xff;
+          if (ta >= 0x4000 && (ta >= 0x8000 || bankBase.containsKey(tb))) targets.add((ta >= 0x8000 ? 0x3f : tb) + ":" + ta);
+        }
+        siteAt.add(b.getStart().add(o)); siteN.add(n); siteT.add(t);
+      }
+    }
+    for (int i = 0; i < siteAt.size(); i++) {
+      Address site = siteAt.get(i); int n = siteN.get(i); if (n <= 0) continue;
+      try {
+        l.clearCodeUnits(site.add(3), site.add(2 + n), false);
+        if (false) {
+        } else for (int k = 0; k < n; k++) l.createData(site.add(3 + k), ByteDataType.dataType);
+      } catch (Exception e) { }
+    }
+    for (int i = 0; i < siteAt.size(); i++) {
+      Address site = siteAt.get(i); int n = siteN.get(i);
+      try {
+        if (n < 0 || noret.contains(siteT.get(i))) { // script interpreter / far jump: bytecode follows, native flow does not resume here
+          disassemble(site); Instruction si = getInstructionAt(site); if (si != null) si.setFlowOverride(ghidra.program.model.listing.FlowOverride.CALL_RETURN);
+          setEOLComment(site, "script_call: bytecode follows"); sites++; continue;
+        }
+        disassemble(site);
+        Instruction ins = getInstructionAt(site); if (ins == null) continue;
+        ins.setFallThrough(site.add(3 + n));
+        StringBuilder sb = new StringBuilder("args"); for (int k = 0; k < n; k++) sb.append(String.format(" %02x", getByte(site.add(3 + k)) & 0xff));
+        setPreComment(site, sb.toString()); // shown by the decompiler above the call, so the C keeps the inline arguments
+        disassemble(site.add(3 + n)); sites++;
+      } catch (Exception e) { }
+    }
+    String[] vn = {"vec_reserved", "vec_swi3", "vec_swi2", "vec_firq", "vec_irq", "vec_swi", "vec_nmi", "vec_reset"};
+    int vo = rom.length - 0x10;
+    for (int i = 0; i < 8; i++) {
+      Address va = a(0xfff0 + 2 * i); l.createData(va, PointerDataType.dataType); createLabel(va, vn[i], true);
+      int t = ((rom[vo + 2 * i] & 0xff) << 8) | (rom[vo + 2 * i + 1] & 0xff);
+      if (i >= 3) { disassemble(a(t)); createFunction(a(t), vn[i].replace("vec_", "") + "_handler"); }
+    }
+    for (String t : targets) {
+      String[] p = t.split(":"); int bank = Integer.parseInt(p[0]); int ta = Integer.parseInt(p[1]);
+      Address tgt = ta >= 0x8000 ? a(ta) : bankBase.get(bank).getNewAddress(ta);
+      if (getFunctionAt(tgt) != null) continue;
+      disassemble(tgt); createFunction(tgt, ta >= 0x8000 ? null : String.format("b%02x_%04x", bank, ta));
+    }
+    // labels: space(fix|ram|io|<bank hex>),hex address,name[,comment]
+    if (args.length > 2 && !args[2].equals("-")) for (String line : Files.readAllLines(Paths.get(args[2]))) {
+      String[] p = line.split(",", 4); if (p.length < 3 || p[0].equals("space")) continue;
+      try {
+        int v = Integer.parseInt(p[1].trim(), 16);
+        Address ad = (p[0].equals("fix") || p[0].equals("ram") || p[0].equals("io")) ? a(v) : bankBase.get(Integer.parseInt(p[0], 16)).getNewAddress(v);
+        createLabel(ad, p[2].trim(), true);
+        if (!p[0].equals("ram") && !p[0].equals("io")) { if (getFunctionAt(ad) == null) { disassemble(ad); createFunction(ad, p[2].trim()); } else getFunctionAt(ad).setName(p[2].trim(), SourceType.USER_DEFINED); }
+        if (p.length > 3) setEOLComment(ad, p[3].replace("\"", ""));
+      } catch (Exception e) { println("label skip " + line + " " + e); }
+    }
+    // seeds: bank(hex|fix),hex address  (e.g. from emulator coverage: first executed address after a jump)
+    if (args.length > 3) { int seeded = 0;
+      for (String line : Files.readAllLines(Paths.get(args[3]))) {
+        String[] p = line.split(","); if (p.length < 2) continue;
+        if (p[0].equals("cov") && p.length == 3) { try { int v = Integer.parseInt(p[2], 16);
+            Address ad = p[1].equals("fix") ? a(v) : bankBase.get(Integer.parseInt(p[1], 16)).getNewAddress(v);
+            if (getInstructionAt(ad) == null && getDataAt(ad) == null) { if (disassemble(ad)) seeded++; } } catch (Exception e) { } continue; }
+        if (p[0].equals("inline")) continue;
+        if (p.length > 2 && p[2].startsWith("table")) continue;   // tier 2: WpcSeeds.java, after the analysis
+        try { int v = Integer.parseInt(p[1].trim(), 16);
+          Address ad = p[0].equals("fix") ? a(v) : bankBase.get(Integer.parseInt(p[0], 16)).getNewAddress(v);
+          if (getFunctionAt(ad) != null) continue; disassemble(ad); if (createFunction(ad, (p.length > 2 && p[2].startsWith("jsr")) ? "jsr_" + ad.toString().replace("BANK", "b").replace("::", "_").toLowerCase() : null) != null) seeded++;
+        } catch (Exception e) { } }
+      println("seeded " + seeded); }
+    println("inline sites " + sites + ", far-call targets " + targets.size() + ", banks " + bankBase.keySet());
+  }
+}
