@@ -33,20 +33,30 @@ Measures (2026-11-30):
 - **Synthetic self-test, all three games** (`sam_dmd_selftest.py`: an image of the directory plus a string drawn with the decoded text model, 25 trials each; tag code, not a replay): Iron Man images 25/25, text 25/25; Spider-Man VE 25/25, 24/25; Star Trek LE 19/25, 24/25 (misses: images whose content is mostly a repeated pattern; a number with commas in two fonts).
 - Not measured yet on Spider-Man and Star Trek frames: the replay (draw log) is not ported to them.
 
+## 3b. Pitfalls found by the cross-check of the Medieval Madness dictionary (2026-12-01), applied here
+- **Signed offsets.** Glyph x / y offsets are signed (the ROM adds them in 8-bit or 32-bit arithmetic): read them signed. SAM readers here do (`<Iii`, `<Ihh`): Iron Man 172, Spider-Man 171, Star Trek 170 glyphs have a negative offset and decode so.
+- **Overlays are not images.** Formats 3 and 9 skip dots (not written): the entry is an **overlay** on the page left by the previous draw. `dmd_image_dict.csv` marks them (`kind` = `overlay`, with `written_dots`): Iron Man 1473, Spider-Man VE 1597, Star Trek LE 608. A PNG or raw export of one (skipped dots = 0) is not a picture of the screen; `blank` = written but fully dark (an eraser), 37 / 13 / 14.
+- **Durations are a minimum.** The sum of the waits of an effect is not its time on screen: drawing between two waits takes ticks, and an exit transition may run after the body. Frame ticks from the replay are what the code asks for (`dmd_animation_durations.md`).
+- **Mixer.** The weight of the two pages (and which register selects which page) is the hardware's, not the ROM's (inferred); on SAM a dot is a byte, so there is no bit-plane swap to get wrong, but the mask rule `(bg & mask) | (fg & ~mask)` stays inferred.
+- **Names.** A task or function label that the code does not prove is `inferred` (the detector and the dictionaries use ids and addresses only).
+- **Orphan images.** An image that no logged draw reaches is not proof of absence. Iron Man's replay (caps: 3000 ticks, 1500 flips, factory state, no caller arguments) draws 1702 distinct images through `bitmap_draw` / `bitmap_draw_masked`; 5842 of the 7573 are not reached, among them 4189 of the 5837 clips of 87x32. Cause open (replay caps, caller-dependent ids, or another drawing routine); `dmd_image_dict.csv` column `drawn_by_effects` lists the effects that reach each image.
+- **Punctuation.** Tiny glyphs (. , ' : -) are searched only at the place the ROM's pen rule predicts after a glyph already found, never alone, which avoids false readings on half-hidden digits.
+
 ## 4. Dynamic content on SAM: where it lives
 Scores are in **NVRAM (external, EBI CS1, 0x02100000-0x0211ffff)**, e.g. Iron Man player 1 at 0x021109e4, read by `FUN_00020bd4` (code). Strings are formatted on the ARM stack (`text_printf_msg` 0x24f08: `vsprintf` into a 128-byte buffer) and drawn with `text_draw_str`. Task variables live in the on-chip SRAM (remapped to 0x0).
 
-## 5. Bus spy on a SAM board: what it adds
-The CPU is an AT91 ARM7 (not a 6809), so the WPC analysis (6809 bus, 2 MHz E clock) does not carry over. What a read-only tap can see is the **EBI** (external bus: flash 0x04000000/0x04800000, NVRAM 0x02100000, DMD page SRAM 0x01080000, ASIC/CPLD registers 0x01100000, 0x02400000, sound 0x0109f000) -- not the on-chip SRAM, not instruction fetches from internal memory.
-| | DMD signal only | EBI snoop (write-only) |
+## 5. Bus spy on a SAM board: what it adds (plain version)
+Two ways to know what the machine is showing: **(1)** read the picture sent to the DMD (what the detector does; nothing is connected inside the machine); **(2)** a **bus spy**: a small board that listens, read-only, to the wires between the CPU and its memories and copies what it sees.
+On WPC (6809) the CPU's whole bus is one simple bus, so a spy sees almost everything the CPU does. A SAM CPU is an ARM with its **own memory inside the chip**, which no wire shows; only what goes through its **external bus** (to the DMD page memory, the battery RAM (NVRAM), the flash holding the images, the IO boards) can be heard.
+| Question | Picture only (1) | External-bus spy (2) |
 |---|---|---|
-| Final picture | yes (mixed, 4-bit) | rebuilt from the writes to the pages and the two page registers; **both pages before the mix**, so the mask nibble is known |
-| Which image | by exact sprite match | no id on the bus (the id is in on-chip RAM and in `bitmap_draw`'s registers); but the **flash reads of the bitmap bytes** (0x04800000 window + bank register 0x02580000 writes) identify the image directory entry by address: exact id, before the blit ends (inferred, to measure) |
-| Text, scores | glyph match, exact for ROM fonts | glyph bitmaps are also read from flash (address = glyph record); the **score words in NVRAM** (e.g. 0x021109e4) are on the bus: exact digits without pixels |
-| Transitions / wipes | pixels only | the transition routine's table (Iron Man 0x040b4a2c) is read from flash: identifies which one runs |
-| State off screen (mode, ball, credits, sound, coils, lamps) | none | NVRAM variables, IO board bus 0x02400020, sound registers: yes if addresses known |
-Rates (code + emulator, `cpu_board_interfaces.csv`): about 243 000 page accesses per second in game, 62 flips per second, flash bank writes 4-19 000 per second: modest for an RP2040 PIO or FPGA, but the EBI is 32-bit multiplexed with 26+ address lines at MCK/2: more pins than an RP2040 offers; an FPGA is the realistic tap. 3.3 V logic (AT91): no level shifting problem, unlike the 5 V 6809 bus (inferred; schematic not in the repository).
-**Verdict (inferred).** Start output-only (dictionary + detector, non-invasive); the stage C residue (transitions, palettes) and off-screen state are what the tap would add, and on SAM it is cheaper than on WPC because bitmaps and scores sit on the external bus. Do not tap on-chip SRAM variables: not reachable.
+| The picture itself | yes, mixed 4-bit | yes, and **before** the two pages are mixed (the mask nibble is known) |
+| Which stored image | by exact match | the flash read addresses name the directory entry (**inferred**, to measure) |
+| Scores | read from the pixels | the score words are in the NVRAM (e.g. Iron Man 0x021109e4): exact digits, no pixels |
+| Mode, ball, player, credits | no | only if the variable is in the NVRAM; **the variables kept in the CPU's internal RAM are invisible** |
+| Transitions, wipes | pixels only | the transition tables are read from flash, so which one runs is known (inferred) |
+**Status of the claims.** Rates come from the ROM and `cpu_board_interfaces.csv` (code + emulator: about 243 000 page accesses per second, 62 flips per second). That the external bus can be tapped, that the pin count and speed are manageable, and that the AT91 bus is 3.3 V are **inferred**: the CPU board schematic is not in the repository. Nothing was measured on a real board.
+**Recommendation.** Start with (1) (dictionary + detector, non-invasive). Add a spy only if the leftover pictures (transitions, palette draws) or the off-screen state turn out to matter on the real machine.
 
 ## 6. Rebuild
 ```

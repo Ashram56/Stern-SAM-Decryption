@@ -12,6 +12,7 @@ gl = list(csv.DictReader(open(repo + '/rom_data/dmd_dict/dmd_glyphs.csv')))
 sz = collections.Counter((x['width'], x['height']) for x in ims)
 fm = collections.Counter(x['format'] for x in ims)
 dup = sum(1 for x in ims if x['same_content_as'])
+kinds = dict(collections.Counter(x['kind'] for x in ims))
 out = f'''# DMD dictionary of {title} and the detection method
 
 Method common to every SAM game: `knowledge/sam_dmd_detection.md` in Stern-SAM-Decryption; tools `tools/sam_dmd/` there. Goal (owner, 2026-11-30): an LCD controller that replaces the DMD without touching the CPU, and separates the animated content (stored images, clips) from the dynamic content (scores, texts). Tags: **code** (ROM, address cited), **replay** (the ROM's own drawing code run in Unicorn ARM7, never PinMAME), **inferred**.
@@ -24,6 +25,8 @@ Method common to every SAM game: `knowledge/sam_dmd_detection.md` in Stern-SAM-D
 | `text_draw_str` | 0x{c["text_draw_str"]:x} | pen rule: x' = x + xoff, y' = (y - h) + yoff + 1, advance = w + spacing + xoff |
 | `bitmap_draw` | 0x{c["bitmap_draw"]:x} | image id, page, x, y, palette |
 Sizes: {", ".join("%sx%s: %d" % (w, h, n) for (w, h), n in sz.most_common(5))}.
+
+Image kinds (`kind` column): {kinds}. `overlay` = formats 3 / 9 skip dots: an overlay on the page left by the previous draw, not a standalone picture (a PNG of it with the skipped dots at 0 is not what the screen shows). Glyph offsets are signed.
 
 Files (`rom_data/dmd_dict/`, rebuilt by `python3 tools/sam_dmd/sam_dmd_build_dict.py {key} ROM rom_data/dmd_dict`, the ROM is never committed): `dmd_fonts.csv` (record address, height, spacing, masked, ranges), `dmd_glyphs.csv` (every glyph: record and bitmap address, size, offsets, lit dots, sha1, bitmap hex = the text mask), `dmd_image_dict.csv` (every image: directory entry address, file offset, size, format, content hash, first id with the same content).
 
