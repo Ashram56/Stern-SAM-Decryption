@@ -1,6 +1,7 @@
 #!/bin/sh
 # Banked 6809 ROM (WPC / WPC-95 / Whitestar) -> Ghidra decompile, with the generic pre-analysis (no hand-made lists needed).
-# usage: run_wpc_ghidra.sh GHIDRA_DIR ROM_FILE WORK_DIR [LABELS_CSV]    (Ghidra 11.2.1 with install_fix.sh applied; python3 + capstone)
+# usage: run_wpc_ghidra.sh GHIDRA_DIR ROM_FILE WORK_DIR [LABELS_CSV [EXTRA_SEEDS_CSV]]   (extra seeds: lines `bank_hex,addr_hex,reason`, e.g. entries of in-bank pointer tables)
+# old usage: run_wpc_ghidra.sh GHIDRA_DIR ROM_FILE WORK_DIR [LABELS_CSV]    (Ghidra 11.2.1 with install_fix.sh applied; python3 + capstone)
 # steps: wpc_analyze.py (wrappers, inline pointers, seeds) -> wpc_os_sig.py match (names of the common OS routines)
 #        -> Ghidra: WpcSetup (layout, inline args, far calls, task entries) + analysis + WpcSeeds (call targets, tables, gaps) + WpcExport
 #        -> wpc_coverage.py (what no function covers)
@@ -13,6 +14,7 @@ if [ -f "$S/os_signatures/wpc95_os.json" ]; then
   python3 "$S/wpc_os_sig.py" match "$R" "$S/os_signatures/wpc95_os.json" "$W/analysis/os_labels.csv" | tee -a "$W/analysis.log"
   if [ "$L" = "-" ]; then L="$W/analysis/os_labels.csv"; else { cat "$L"; tail -n +2 "$W/analysis/os_labels.csv"; } > "$W/analysis/labels_merged.csv"; L="$W/analysis/labels_merged.csv"; fi
 fi
+[ -n "$5" ] && [ -f "$5" ] && cat "$5" >> "$W/analysis/seeds.csv"
 printf '\0' > "$W/dummy.bin"
 "$G/support/analyzeHeadless" "$W/proj" wpc -import "$W/dummy.bin" -overwrite -loader BinaryLoader -processor 6809:BE:16:default -scriptPath "$S" \
   -preScript WpcSetup.java "$R" "$W/analysis/inline.csv" "$L" "$W/analysis/seeds.csv" \
