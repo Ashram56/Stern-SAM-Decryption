@@ -79,11 +79,28 @@ public class WpcSeeds extends GhidraScript {
     for (Function f : del) { removeFunction(f); n++; }
     println("functions dropped (entry in uninitialized memory): " + n);
   }
+  // Merge tails (env WPC_MERGE_TAILS = file, lines `TAIL ENTRY`, Ghidra addresses such as `BANK39::5644 BANK39::5496`): a `jmp` into the middle of a function that
+  // the gap pass turned into a second function (its decompilation cannot see the caller's stack frame: "Overlapping input varnodes", MM 1.09c 39:5644 / 39:5496).
+  // The TAIL function is removed and the ENTRY function is rebuilt so that its body follows the jump.
+  void mergeTails() {
+    String f = System.getenv("WPC_MERGE_TAILS"); int n = 0;
+    if (f == null || f.isEmpty()) return;
+    try { for (String line : Files.readAllLines(Paths.get(f))) {
+      line = line.trim(); if (line.isEmpty() || line.startsWith("#")) continue;
+      String[] p = line.split("[ ,]+"); if (p.length < 2) continue;
+      Address tail = currentProgram.getAddressFactory().getAddress(p[0]), entry = currentProgram.getAddressFactory().getAddress(p[1]); if (tail == null || entry == null) continue;
+      Function ft = getFunctionAt(tail), fe = getFunctionAt(entry);
+      if (ft != null) removeFunction(ft); if (fe != null) removeFunction(fe);
+      disassemble(entry); createFunction(entry, null); n++;
+    } } catch (Exception e) { println("merge tails: " + e); }
+    println("tails merged: " + n);
+  }
   public void run() throws Exception {
     applyFlowOverrides();
     String[] args = getScriptArgs(); int callTotal = 0; for (int r = 0; r < 4; r++) { int c = fillCallTargets(); callTotal += c; if (c == 0) break; analyzeChanges(currentProgram); } println("call-target functions added: " + callTotal);
     int gapTotal = 0; for (int r = 0; r < 6; r++) { int g = fillGaps(); gapTotal += g; if (g == 0) break; analyzeChanges(currentProgram); }
     println("gap fill: functions added " + gapTotal);
+    mergeTails(); analyzeChanges(currentProgram);
     Listing l = currentProgram.getListing(); Memory mem = currentProgram.getMemory();
     AddressSpace sp = currentProgram.getAddressFactory().getDefaultAddressSpace();
     List<Object[]> cand = new ArrayList<>();
