@@ -27,6 +27,7 @@ if __name__ == '__main__':
     for r in rows:
         if r['inline_bytes'].isdigit(): LENS[int(r['target'], 16)] = int(r['inline_bytes'])
     for r in rows:
+        if not r['inline_bytes'].isdigit(): print(r['target'], r['inline_bytes'], 'control leaves (far jump): not measured'); continue
         t = int(r['target'], 16); n, why = run(t)
         flag = '' if n == int(r['inline_bytes']) else ('DIFF' if n is not None else '??')
         print(r['target'], r['inline_bytes'], n, why, flag)
