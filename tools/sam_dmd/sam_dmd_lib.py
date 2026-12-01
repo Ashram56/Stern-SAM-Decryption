@@ -22,6 +22,8 @@ GAMES = {
                           text_draw_str=0x2386c, bitmap_draw=0x25a84, bitmap_draw_masked=None, rom='SPD101VE.BIN'),
     'star_trek_le': dict(font_table=0x1293d0, fonts=31, glyph_rec=8, image_dir=0x12963c, images=0x21ac,
                          text_draw_str=0x22f88, bitmap_draw=0x2519c, bitmap_draw_masked=None, rom='st_161h.bin'),
+    'transformers_pro': dict(font_table=0x123478, fonts=27, glyph_rec=8, image_dir=0x123694, images=10212,
+                             text_draw_str=0x21878, bitmap_draw=0x23d28, bitmap_draw_masked=None, rom='tf_180.bin'),
 }
 
 
