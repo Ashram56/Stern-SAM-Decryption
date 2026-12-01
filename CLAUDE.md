@@ -10,6 +10,8 @@
 > 7. **Post a factual progress report at least every 15 minutes** (done, running, blocked). The coordinator checks every active session every 15 minutes; a session that shows no progress is chased.
 > 8. Enforced by `python tools/check_strict_rule.py .` (canonical copy: `tools/strict_rule/` in Stern-SAM-Decryption). Run it before every push; it must pass.
 
+> **TOOL-FIRST RULE (owner, 2026-12-01).** **No manual reading (disassembly, fallback listing, hand decoding) of a function while the correction of the tool has not been attempted.** When a function fails or is mis-decompiled (Ghidra error, `bad instruction`, missing function, inline arguments, jump table, overlapping varnodes, split tail): (1) read the exact tool message, (2) find which construct causes it, (3) fix the tool (cspec / SLEIGH, inline declarations, flow override, merge-tails, retry in `WpcExport.java`), regenerate, (4) document the fix in `knowledge/tool_anomaly_method.md` for other machines, (5) only then read the decompile. A fallback disassembly is a last resort after a documented failed attempt, and the note says which attempt failed. Reading by hand first is a violation (MM 1.09c, 31:5040 / 39:41f2 / 39:5644, read by hand on 1 Dec before the fixes existed).
+
 This repository holds the game-agnostic agents and knowledge base for taking a Stern SAM (also WPC / Whitestar) ROM and its
 Visual Pinball X table apart: agent A (ROM extraction, Ghidra decompile, traces, functional diagram) and agent B (VPX extraction).
 Start from the master plan below: it says which agent file covers the task at hand. Read only that agent file and the knowledge
