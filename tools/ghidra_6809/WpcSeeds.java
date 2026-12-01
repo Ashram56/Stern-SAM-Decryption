@@ -22,6 +22,7 @@ public class WpcSeeds extends GhidraScript {
     Listing l = currentProgram.getListing(); int made = 0; Set<Address> tg = new TreeSet<>();
     for (Instruction i : l.getInstructions(true)) { if (!i.getFlowType().isCall()) continue; for (Address t : i.getFlows()) tg.add(t); }
     for (Address t : tg) {
+      MemoryBlock mb = currentProgram.getMemory().getBlock(t); if (mb == null || !mb.isInitialized()) continue;   // a call into RAM / ASIC space (garbage decoded as code) is no function (MM 1.09c: 53 bogus functions at 0x0027..0x3fff)
       if (getFunctionAt(t) != null || getFunctionContaining(t) != null || getDataContaining(t) != null) continue;
       if (l.getInstructionAt(t) == null) { if (getInstructionContaining(t) != null || !disassemble(t)) continue; }
       if (createFunction(t, nm(t, "call_")) != null) made++;
@@ -47,13 +48,39 @@ public class WpcSeeds extends GhidraScript {
         Instruction last = ok ? l.getInstructionContaining(body.getMaxAddress()) : null;
         if (ok) { ok = last != null && last.getFlowType().isTerminal(); }
         if (ok) { for (Instruction in : l.getInstructions(body, true)) if (in.getMnemonicString().toLowerCase().startsWith("swi") || in.getMnemonicString().equalsIgnoreCase("sync")) ok = false; }
-        if (!ok) { AddressSet bs = new AddressSet(body); removeFunction(f); clearListing(bs); continue; }
+        if (!ok) { AddressSet bs = new AddressSet(body).intersect(new AddressSet(ad, b.getStart().add(gapEnd - 1))); removeFunction(f); clearListing(bs); continue; }   // clear only the gap itself: the flow of a rejected gap function may run into real code already decoded (MM 1.09c 2a:4fd5: body wiped)
         made++; i = (int) body.getMaxAddress().subtract(b.getStart());
       }
     }
     return made;
   }
+  // Flow overrides (env WPC_FLOW_OVERRIDES = file, one Ghidra address per line, e.g. `b0d0` or `BANK2A::4fd5`): the instruction there becomes
+  // CALL_RETURN. Use it for a computed jump whose table Ghidra cannot bound (`jmp [a,y]`): without it the decompiler invents switch cases
+  // from the words after the table (MM 1.09c 3f:b0c9: 73 bogus cases). The real targets are given as seeds instead.
+  void applyFlowOverrides() {
+    String f = System.getenv("WPC_FLOW_OVERRIDES"); int n = 0;
+    if (f != null && !f.isEmpty()) try { for (String line : Files.readAllLines(Paths.get(f))) {
+      line = line.trim(); if (line.isEmpty() || line.startsWith("#")) continue;
+      Address ad = currentProgram.getAddressFactory().getAddress(line.split("[ ,]")[0]); if (ad == null) continue;
+      Instruction ins = getInstructionAt(ad); if (ins == null) { disassemble(ad); ins = getInstructionAt(ad); }
+      if (ins != null) { ins.setFlowOverride(FlowOverride.CALL_RETURN); n++; }
+    } } catch (Exception e) { println("flow overrides: " + e); }
+    if ("1".equals(System.getenv("WPC_INDIRECT_JMP_AS_CALL"))) {   // every computed jump: no invented switch cases (their tables are unbounded for Ghidra)
+      int m = 0; for (Instruction ins : currentProgram.getListing().getInstructions(true)) { if (ins.getFlowType().isJump() && ins.getFlowType().isComputed()) { ins.setFlowOverride(FlowOverride.CALL_RETURN); m++; } }
+      println("computed jumps made CALL_RETURN: " + m);
+    }
+    println("flow overrides applied: " + n);
+  }
+  // Functions whose entry is in uninitialized memory (RAM / ASIC window) are no code: they come from the switch tables Ghidra invents
+  // (caseD_*) or from garbage decoded as code. Dropped before the export (MM 1.09c: 44 of them, all `halt_baddata`).
+  void dropBogusFunctions() {
+    int n = 0; List<Function> del = new ArrayList<>();
+    for (Function f : currentProgram.getFunctionManager().getFunctions(true)) { MemoryBlock mb = currentProgram.getMemory().getBlock(f.getEntryPoint()); if (mb == null || !mb.isInitialized()) del.add(f); }
+    for (Function f : del) { removeFunction(f); n++; }
+    println("functions dropped (entry in uninitialized memory): " + n);
+  }
   public void run() throws Exception {
+    applyFlowOverrides();
     String[] args = getScriptArgs(); int callTotal = 0; for (int r = 0; r < 4; r++) { int c = fillCallTargets(); callTotal += c; if (c == 0) break; analyzeChanges(currentProgram); } println("call-target functions added: " + callTotal);
     int gapTotal = 0; for (int r = 0; r < 6; r++) { int g = fillGaps(); gapTotal += g; if (g == 0) break; analyzeChanges(currentProgram); }
     println("gap fill: functions added " + gapTotal);
@@ -68,7 +95,7 @@ public class WpcSeeds extends GhidraScript {
     }
     int total = 0, rounds = 0, rejected = 0, skipped = 0;
     for (; rounds < 6; rounds++) {
-      int added = 0;
+      int added = 0; AddressSet decoded = new AddressSet(); for (Instruction ii : l.getInstructions(true)) decoded.add(ii.getMinAddress(), ii.getMaxAddress());   // code decoded before this round: a rejected seed must not wipe it
       for (Object[] c : cand) {
         Address ad = (Address) c[0];
         if (getFunctionAt(ad) != null || getFunctionContaining(ad) != null || getDataContaining(ad) != null) { skipped++; continue; }
@@ -79,12 +106,14 @@ public class WpcSeeds extends GhidraScript {
         boolean ok = f != null;
         if (ok) { int n = 0; for (Instruction i : l.getInstructions(f.getBody(), true)) { n++; String m = i.getMnemonicString().toLowerCase(); if (m.startsWith("swi") || m.equals("sync") || m.equals("cwai")) ok = false; }
           Instruction last = l.getInstructionContaining(f.getBody().getMaxAddress()); ok = ok && n >= 4 && last != null && last.getFlowType().isTerminal(); }
-        if (!ok) { if (f != null) { AddressSet bs = new AddressSet(f.getBody()); removeFunction(f); clearListing(bs); } rejected++; continue; }
-        added++; total++;
+        if (!ok) { if (f != null) { AddressSet bs = new AddressSet(f.getBody()); removeFunction(f); clearListing(bs.subtract(decoded)); } else { clearListing(ad, ad); } rejected++; continue; }
+        added++; total++; decoded.add(f.getBody());
       }
       analyzeChanges(currentProgram);
       if (added == 0) break;
     }
     println("table seeds: candidates " + cand.size() + ", functions added " + total + ", rejected " + rejected + ", in already-decoded territory (counted per round) " + skipped + ", rounds " + (rounds + 1));
+    applyFlowOverrides();   // again: code decoded by the tiers above
+    dropBogusFunctions();
   }
 }

@@ -7,6 +7,8 @@
 #        -> wpc_coverage.py (what no function covers)
 # output in WORK_DIR: decomp.c, decomp.c.functions.csv, decomp.c.coverage.csv, coverage.md, analysis/{inline,seeds,os_labels}.csv, ghidra.log
 # Names given to functions: call_*, gap_*, tbl_* mark the functions made by the generic passes (filter them when judging quality).
+# env (optional): WPC_INDIRECT_JMP_AS_CALL=1 makes every computed jump a call-return (no switch cases invented from unbounded tables);
+#   WPC_FLOW_OVERRIDES=file lists Ghidra addresses (e.g. `b0d0`, `BANK2A::4fd5`) whose instruction becomes a call-return.
 set -e
 G=$1; R=$2; W=$3; L=${4:--}; S=$(cd "$(dirname "$0")" && pwd); mkdir -p "$W/proj" "$W/analysis"
 python3 "$S/wpc_analyze.py" "$R" "$W/analysis" | tee "$W/analysis.log"
