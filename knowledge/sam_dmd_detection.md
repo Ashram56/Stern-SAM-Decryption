@@ -1,6 +1,6 @@
 # Detecting what a Stern SAM DMD shows, from its signal (and what a bus spy adds)
 
-Goal (owner, 2026-11-30): an LCD controller that replaces the DMD of a SAM machine **without touching the CPU or its code**, and that tells the *animated* content (stored images, clips, transitions) from the *dynamic* content (scores, counters, texts). Same question as for WPC (Medieval Madness: `docs/dmd_dictionary.md` in that repository); this page is the SAM version and the method common to all SAM games. Tags: **code** (ROM / decompile, address cited), **replay** (the ROM's own drawing code run in Unicorn ARM7 with OS stubs, `knowledge/rom_replay.md`; never a PinMAME capture), **inferred**.
+Goal (owner, 2026-11-30): an LCD controller that replaces the DMD of a SAM machine **without touching the CPU or its code**, fed by the DMD bus alone (bus snooping excluded, section 5), and that tells the *animated* content (stored images, clips, transitions) from the *dynamic* content (scores, counters, texts). Same question as for WPC (Medieval Madness: `docs/dmd_dictionary.md` in that repository); this page is the SAM version and the method common to all SAM games. Tags: **code** (ROM / decompile, address cited), **replay** (the ROM's own drawing code run in Unicorn ARM7 with OS stubs, `knowledge/rom_replay.md`; never a PinMAME capture), **inferred**.
 
 Tools: `tools/sam_dmd/` (`sam_dmd_lib.py` reader and text model, `sam_dmd_detect.py` reference detector, `sam_dmd_eval.py` measure). Per-game pages (addresses, counts, figures) are in each game's repository (`docs/dmd_dictionary.md`).
 
@@ -45,18 +45,9 @@ Measures (2026-11-30):
 ## 4. Dynamic content on SAM: where it lives
 Scores are in **NVRAM (external, EBI CS1, 0x02100000-0x0211ffff)**, e.g. Iron Man player 1 at 0x021109e4, read by `FUN_00020bd4` (code). Strings are formatted on the ARM stack (`text_printf_msg` 0x24f08: `vsprintf` into a 128-byte buffer) and drawn with `text_draw_str`. Task variables live in the on-chip SRAM (remapped to 0x0).
 
-## 5. Bus spy on a SAM board: what it adds (plain version)
-Two ways to know what the machine is showing: **(1)** read the picture sent to the DMD (what the detector does; nothing is connected inside the machine); **(2)** a **bus spy**: a small board that listens, read-only, to the wires between the CPU and its memories and copies what it sees.
-On WPC (6809) the CPU's whole bus is one simple bus, so a spy sees almost everything the CPU does. A SAM CPU is an ARM with its **own memory inside the chip**, which no wire shows; only what goes through its **external bus** (to the DMD page memory, the battery RAM (NVRAM), the flash holding the images, the IO boards) can be heard.
-| Question | Picture only (1) | External-bus spy (2) |
-|---|---|---|
-| The picture itself | yes, mixed 4-bit | yes, and **before** the two pages are mixed (the mask nibble is known) |
-| Which stored image | by exact match | the flash read addresses name the directory entry (**inferred**, to measure) |
-| Scores | read from the pixels | the score words are in the NVRAM (e.g. Iron Man 0x021109e4): exact digits, no pixels |
-| Mode, ball, player, credits | no | only if the variable is in the NVRAM; **the variables kept in the CPU's internal RAM are invisible** |
-| Transitions, wipes | pixels only | the transition tables are read from flash, so which one runs is known (inferred) |
-**Status of the claims.** Rates come from the ROM and `cpu_board_interfaces.csv` (code + emulator: about 243 000 page accesses per second, 62 flips per second). That the external bus can be tapped, that the pin count and speed are manageable, and that the AT91 bus is 3.3 V are **inferred**: the CPU board schematic is not in the repository. Nothing was measured on a real board.
-**Recommendation.** Start with (1) (dictionary + detector, non-invasive). Add a spy only if the leftover pictures (transitions, palette draws) or the off-screen state turn out to matter on the real machine.
+## 5. Bus spy on a SAM board: ruled out (owner decision, Vincent, 2026-12-01)
+**No bus snooping is possible on SAM: the only solution is the analysis of the DMD bus downstream** (the picture sent to the DMD). Everything in this method therefore rests on the picture alone: dictionary of ROM images and glyphs, stage A (images), B (text), C (residue). This replaces the earlier study of an external-bus spy (kept in the git history of this file, tag inferred, never measured: the CPU board schematic is not in the repository).
+Consequences: (1) off-screen state (mode, ball, credits, sound, coils) cannot be obtained by this controller; (2) the residue of stage C (transitions, wipes, palette draws; Iron Man replay: 10.6 % of lit dots) must be handled from the picture sequence itself: keep the previous picture and use the dictionary to predict the next one (the ROM's own transition tables and routines are the source of the predictions); (3) scores and texts are read from the pixels with the ROM's glyphs (exact, section 3).
 
 ## 6. Rebuild
 ```
