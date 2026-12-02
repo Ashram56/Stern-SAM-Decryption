@@ -25,3 +25,5 @@ Mapping the whole OS and game image read-only makes Ghidra fold reads of RAM var
 
 ## Second seeding pass from the decompile: `seeds_from_decompile.py`
 Code pointers passed only to task / hook registration calls (`task_spawn`, `task_create*`, `event_hook_add`, `*handler_add`, `deff_start_wait_end*`) are literal-pool pointers with no BL to them, so Ghidra creates no function there and the export shows `&UNK_<addr>`. `seeds_from_decompile.py --rom ROM --export export.c --seeds seeds.tsv` appends each such address (aligned, first instruction condition AL) as `entry_<addr>`; regenerate the export and repeat until it adds 0 (Star Trek: 169 entries). `STSetup.java` now carries the Star Trek memory split (code read-only, OS and game variable areas writable, see above).
+
+`seeds.py` also seeds OS handler tables made of `{code pointer, small operand length}` pairs (runs of 8+ pairs, length <= 32; Star Trek: the sound opcode table 0x319e4, 48 leaf handlers with no `push {lr}`). Method: `knowledge/sam_sound_export.md`.
