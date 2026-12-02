@@ -49,6 +49,16 @@ if md:
         if in_code_hi(w) and w not in seeds:
             if any((o + sgn * d) in words and in_code_hi(words[o + sgn * d]) for d in (4, 8, 12, 16, 20, 24, 32, 36, 48, 72) for sgn in (-1, 1)):
                 if looks_like_code(w): seeds.add(w)
+# Handler tables inside the OS image (pairs {code pointer, small operand length}, e.g. the sound script opcode table 0x319e4): runs of at least
+# 4 consecutive pairs whose first word is code and second word <= 32 seed every handler (leaf handlers have no push {lr}). Owner rule 2026-12-01.
+for o in range(0x1000, OS_END - 32, 4):
+    run = 0
+    while run < 64 and o + run * 8 + 8 <= len(rom):
+        w, n = struct.unpack_from('<II', rom, o + run * 8)
+        if not (in_code_hi(w) and n <= 32): break
+        run += 1
+    if run >= 8:
+        for i in range(run): seeds.add(struct.unpack_from('<I', rom, o + i * 8)[0])
 with open(sys.argv[2], 'w') as f:
     for s in sorted(seeds): f.write('%08x\t\n' % s)
 print(len(seeds), 'seeds')

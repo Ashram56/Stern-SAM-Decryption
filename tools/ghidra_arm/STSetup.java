@@ -26,9 +26,14 @@ public class STSetup extends GhidraScript {
     byte[] rom = Files.readAllBytes(Path.of(args[0]));
     Memory mem = currentProgram.getMemory();
     for (MemoryBlock b : mem.getBlocks()) { b.setWrite(false); b.setExecute(false); b.setName("FLASH"); }
-    blk("OS", 0, rom, 0, 0x339e8, true, false);
+    // 0x2fe5c..0x339e8 (after the last function 0x2fe38) holds the OS variables (current task 0x30ad4, 0x30494, 0x308ac...): As read-only
+    // code they were constant-folded (task fields appeared as constants, "Read-only address is written" warnings): make them writable data.
+    blk("OS", 0, rom, 0, 0x2fe5c, true, false);
+    blk("OSVAR", 0x2fe5c, rom, 0x2fe5c, 0x339e8 - 0x2fe5c, false, true);
     blk("RAM", 0x339e8, rom, 0x339e8, 0x100000 - 0x339e8, false, true);
-    blk("GAME", 0x01000000, rom, 0x40000, 0x7db30, true, false);
+    // game image: code ends before 0x01061800; the rest is variables written by the code (0x01061818, 0x01068720...), so writable data
+    blk("GAME", 0x01000000, rom, 0x40000, 0x61800, true, false);
+    blk("GAMEVAR", 0x01061800, rom, 0x40000 + 0x61800, 0x7db30 - 0x61800, false, true);
     MemoryBlock nv = mem.createUninitializedBlock("NVRAM", toAddr(0x02100000), 0x20000, false); nv.setWrite(true);
     MemoryBlock io = mem.createUninitializedBlock("IO", toAddr(0x02400000), 0x1000, false); io.setWrite(true); io.setVolatile(true);
     Listing lst = currentProgram.getListing();
