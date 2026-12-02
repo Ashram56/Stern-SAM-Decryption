@@ -58,8 +58,12 @@ class Rom:
             pc = i.address + i.size
         return False
 
-def inline_wrappers(R):
-    """fixed-area JSR targets whose body reads the return address from the stack and advances it by N bytes."""
+def inline_wrappers(R, known=None):
+    """fixed-area JSR targets whose body reads the return address from the stack and advances it by N bytes.
+    known: {target: inline length} of wrappers already found; a JSR to one of them is followed by that many data bytes, which must
+    not be disassembled as code (a wrapper that far-calls with inline arguments would otherwise count those bytes, e.g. MM 1.09c
+    3f:8aed read 9 instead of 3: its nested `jsr 8a05 ; .dw ; .db` bytes `40 37 39` were taken for `pulu`)."""
+    known = known or {}
     REG = {'a': 1, 'b': 1, 'd': 2, 'x': 2, 'y': 2, 'u': 2, 's': 2, 'cc': 1, 'dp': 1, 'pc': 2}
     cnt = collections.Counter(); d = R.d; base = len(d) - 0x8000
     for o in range(len(d) - 3):
@@ -67,23 +71,57 @@ def inline_wrappers(R):
     out = {}
     for t in cnt:
         if t < 0x8000: continue
-        ptr = None; n = 0; fin = False
-        for i in R.md.disasm(d[base + t - 0x8000:base + t - 0x8000 + 150], t):
-            tx = (i.mnemonic + ' ' + i.op_str).strip()
-            if ptr is None:
-                if i.mnemonic in ('rts', 'jmp', 'lbra', 'bra'): break
-                m = re.match(r'ld([xuy]) (-?\d*), s$', tx)
-                if m: ptr = m.group(1)
-                continue
-            if re.match(r'st%s (-?\d*), s$' % ptr, tx): fin = True; break
-            if re.search(r', %s\+\+$' % ptr, tx): n += 2
-            elif re.search(r', %s\+$' % ptr, tx): n += 1
-            m = re.match(r'pul%s (.*)$' % ptr, tx)
-            if m and ptr in 'us': n += sum(REG[x.strip()] for x in m.group(1).split(','))
-            m = re.match(r'lea%s (-?\d+), %s$' % (ptr, ptr), tx)
-            if m: n += int(m.group(1))
-            if i.mnemonic in ('rts', 'jmp', 'lbra'): break
+        ptr = None; n = 0; fin = False; pos = t; done = False
+        while not done:
+            done = True
+            for i in R.md.disasm(d[base + pos - 0x8000:base + pos - 0x8000 + 150], pos):
+                tx = (i.mnemonic + ' ' + i.op_str).strip()
+                if i.mnemonic == 'jsr' and i.size == 3 and known.get(int(i.op_str.replace('$', '').replace('0x', ''), 16) if re.match(r'^(\$|0x)?[0-9a-f]+$', i.op_str) else -1):
+                    pos = i.address + i.size + known[int(i.op_str.replace('$', '').replace('0x', ''), 16)]; done = False; break   # skip the nested call's inline bytes
+                if ptr is None:
+                    if i.mnemonic in ('rts', 'jmp', 'lbra', 'bra') or (i.mnemonic.startswith('pul') and 'pc' in i.op_str): break   # end of an ordinary function: do not run on into the next one (MM 1.09c d79a)
+                    m = re.match(r'ld([xuy]) (-?\d*), s$', tx)
+                    if m: ptr = m.group(1)
+                    continue
+                if re.match(r'st%s (-?\d*), s$' % ptr, tx): fin = True; break
+                if re.search(r', %s\+\+$' % ptr, tx): n += 2
+                elif re.search(r', %s\+$' % ptr, tx): n += 1
+                m = re.match(r'pul%s (.*)$' % ptr, tx)
+                if m and ptr in 'us': n += sum(REG[x.strip()] for x in m.group(1).split(','))
+                m = re.match(r'lea%s (-?\d+), %s$' % (ptr, ptr), tx)
+                if m: n += int(m.group(1))
+                if i.mnemonic in ('rts', 'jmp', 'lbra'): break
         if fin and n > 0: out[t] = (n, cnt[t])
+    return out
+
+def bank_local_wrappers(R):
+    """Wrappers living in a switched bank (jsr target 0x4000-0x7fff, called from the same bank), same body test as inline_wrappers
+    (ld[xuy] n,s ... st[xuy] n,s). Needs >= 2 calls. Returns {(bank, target): (n, calls)}. MM 1.09c 3a:4eb0 (3 inline bytes): its
+    callers' inline bytes were disassembled as code (3a:4e8b)."""
+    out = {}; d = R.d
+    for bk, o in R.banks.items():
+        cnt = collections.Counter()
+        for k in range(0x4000 - 3):
+            if d[o + k] == 0xbd and 0x40 <= d[o + k + 1] < 0x80: cnt[d[o + k + 1] << 8 | d[o + k + 2]] += 1
+        for t, c in cnt.items():
+            if c < 2 or t - 0x4000 >= 0x4000: continue
+            ptr = None; n = 0; fin = False; ni = 0
+            for i in R.md.disasm(d[o + t - 0x4000:o + min(0x4000, t - 0x4000 + 150)], t):
+                tx = (i.mnemonic + ' ' + i.op_str).strip()
+                ni += 1
+                if ptr is None:
+                    if ni > 3: break   # the return-address load comes right after the register push (a later `ldx n,s` is a local)
+                    if i.mnemonic in ('rts', 'jmp', 'lbra', 'bra') or (i.mnemonic.startswith('pul') and 'pc' in i.op_str): break
+                    m = re.match(r'ld([xuy]) (-?\d*), s$', tx)
+                    if m: ptr = m.group(1)
+                    continue
+                if re.match(r'st%s (-?\d*), s$' % ptr, tx): fin = True; break
+                if re.search(r', %s\+\+$' % ptr, tx): n += 2
+                elif re.search(r', %s\+$' % ptr, tx): n += 1
+                m = re.match(r'lea%s (-?\d+), %s$' % (ptr, ptr), tx)
+                if m: n += int(m.group(1))
+                if i.mnemonic in ('rts', 'jmp', 'lbra'): break
+            if fin and n > 0: out[(bk, t)] = (n, c)
     return out
 
 def never_returning(R, known):
@@ -174,7 +212,12 @@ def main():
     ap.add_argument('--stats', help='file of "bank:addr" function entries (reference), prints recall')
     a = ap.parse_args(); os.makedirs(a.out, exist_ok=True)
     R = Rom(load(a.rom)); print('banks', len(R.banks), 'first', hex(R.first))
-    wr = inline_wrappers(R); print('inline wrappers', len(wr))
+    wr = inline_wrappers(R)
+    for _ in range(4):   # nested wrappers: re-measure with the lengths found so far until stable
+        nw = inline_wrappers(R, {t: v[0] for t, v in wr.items()})
+        if nw == wr: break
+        wr = nw
+    print('inline wrappers', len(wr))
     sites = call_sites(R, wr)
     nr = never_returning(R, wr); print('far-jump style wrappers (pointer after the call, no return)', ['%04x' % t for t in nr])
     wr.update({t: (3, c) for t, c in nr.items()}); sites = call_sites(R, wr)
@@ -188,6 +231,9 @@ def main():
         elif t not in names: names[t] = 'far_arg_%04x' % t
     w = csv.writer(open(os.path.join(a.out, 'inline.csv'), 'w', newline='')); w.writerow(['target', 'inline_bytes', 'calls', 'source', 'ptr_offset', 'name'])
     for t in sorted(wr): w.writerow(['%04x' % t, ('jump%d' % wr[t][0]) if t in nr else wr[t][0], len(sites.get(t, [])), 'static', ptr.get(t, ''), names.get(t, '')])
+    for (bk, t), (n, c) in sorted(bank_local_wrappers(R).items()):
+        w2 = csv.writer(open(os.path.join(a.out, 'inline.csv'), 'a', newline='')); w2.writerow(['%02x:%04x' % (bk, t), n, c, 'static bank-local', '', ''])
+        print('bank-local inline wrapper %02x:%04x, %d bytes, %d calls' % (bk, t, n, c))
     s2 = data_pointers(R, a.min_run, set(s1)) if not a.no_tables else {}
     s3 = direct_calls(R) if a.direct else {}; print('direct jsr/jmp targets', len(s3))
     seeds = dict(s1); [seeds.setdefault(k, v) for k, v in s3.items()]; [seeds.setdefault(k, v) for k, v in s2.items()]

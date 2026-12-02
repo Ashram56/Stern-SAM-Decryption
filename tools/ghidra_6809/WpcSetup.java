@@ -34,9 +34,13 @@ public class WpcSetup extends GhidraScript {
       MemoryBlock b = mem.createInitializedBlock(String.format("BANK%02X", bk), a(0x4000), new ByteArrayInputStream(rom, o, 0x4000), 0x4000, monitor, true);
       b.setWrite(false); bankBase.put(bk, b.getStart());
     }
+    Map<String, Integer> inlBank = new HashMap<>();
     if (args.length > 1 && !args[1].equals("-")) for (String line : Files.readAllLines(Paths.get(args[1]))) {
       String[] p = line.split(","); if (p.length < 2 || p[0].startsWith("target")) continue;
-      String v = p[1].trim(); int tg = Integer.parseInt(p[0].trim(), 16);
+      String v = p[1].trim();
+      if (p[0].contains(":")) { // bank-local wrapper "bb:aaaa" (hex): only a jsr inside that bank block counts
+        String[] q = p[0].trim().split(":"); inlBank.put(q[0].toUpperCase().replaceFirst("^0+(?=.)", "").toUpperCase() + ":" + Integer.parseInt(q[1], 16), Integer.parseInt(v)); continue; }
+      int tg = Integer.parseInt(p[0].trim(), 16);
       if (p.length > 5 && !p[5].trim().isEmpty()) wname.put(tg, p[5].trim());
       if (p.length > 4 && !p[4].trim().isEmpty() && !p[4].trim().equals("-")) ptrOff.put(tg, Integer.parseInt(p[4].trim()));
       if (v.startsWith("jump")) { noret.add(tg); inl.put(tg, Integer.parseInt(v.substring(4))); } // far jump: n inline bytes, never returns
@@ -55,7 +59,9 @@ public class WpcSetup extends GhidraScript {
       byte[] buf = new byte[(int) b.getSize()]; b.getBytes(b.getStart(), buf);
       for (int o = 0; o + 6 <= buf.length; o++) {
         if ((buf[o] & 0xff) != 0xbd) continue;
-        int t = ((buf[o + 1] & 0xff) << 8) | (buf[o + 2] & 0xff); Integer n = inl.get(t); if (n == null) continue;
+        int t = ((buf[o + 1] & 0xff) << 8) | (buf[o + 2] & 0xff); Integer n = inl.get(t);
+        if (n == null && t < 0x8000 && b.getName().startsWith("BANK")) n = inlBank.get(Integer.toHexString(Integer.parseInt(b.getName().substring(4), 16)).toUpperCase() + ":" + t);
+        if (n == null) continue;
         Integer po = ptrOff.get(t);
         if (po != null && o + 3 + po + 3 <= buf.length) {
           int ta = ((buf[o + 3 + po] & 0xff) << 8) | (buf[o + 4 + po] & 0xff); int tb = buf[o + 5 + po] & 0xff;
