@@ -3,6 +3,9 @@
 // Coverage: for every non-empty ROM block, the byte ranges (not 0xff) that no function and no defined data covers = places
 // Ghidra's analysis has not seen as code or data (candidates for missed code, or tables). Args: OUT_C [ROM_FILE]
 import ghidra.app.script.GhidraScript;
+import ghidra.program.model.symbol.SourceType;
+import ghidra.program.model.data.Undefined2DataType;
+import ghidra.program.model.lang.Register;
 import ghidra.app.decompiler.*;
 import ghidra.program.model.address.*;
 import ghidra.program.model.listing.*;
@@ -18,8 +21,20 @@ public class WpcExport extends GhidraScript {
       fc.println("entry,name,bytes,decompiled");
       for (Function f : l.getFunctions(true)) {
         DecompileResults r = di.decompileFunction(f, 60, monitor); boolean ok = r != null && r.decompileCompleted();
+        // Retry for "Overlapping input varnodes": declare the whole registers D, X, Y, U as parameters, so a read of A / B / D before any write is a piece of one declared input instead of two overlapping inputs
+        String retried = "";
+        if (!ok && r != null && String.valueOf(r.getErrorMessage()).contains("Overlapping input varnodes")) {
+          try {
+            f.setCustomVariableStorage(true);
+            java.util.List<Variable> ps = new java.util.ArrayList<>();
+            for (String rn : new String[] {"D", "X", "Y", "U"}) { Register rg = currentProgram.getRegister(rn); if (rg != null) ps.add(new ParameterImpl("in_" + rn, new Undefined2DataType(), rg, currentProgram)); }
+            f.replaceParameters(ps, Function.FunctionUpdateType.CUSTOM_STORAGE, true, SourceType.USER_DEFINED);
+            DecompileResults r2 = di.decompileFunction(f, 60, monitor);
+            if (r2 != null && r2.decompileCompleted()) { r = r2; ok = true; retried = "/* retry: parameters D, X, Y, U declared (WpcExport, overlapping-input fix) */\n"; }
+          } catch (Exception e) { println("retry failed " + f.getEntryPoint() + ": " + e); }
+        }
         w.println("// ==== " + f.getEntryPoint() + " " + f.getName());
-        if (ok) w.println(r.getDecompiledFunction().getC()); else {
+        if (ok) { w.print(retried); w.println(r.getDecompiledFunction().getC()); } else {
           w.println("/* decompile failed: " + (r == null ? "null" : String.valueOf(r.getErrorMessage()).replace("*/", "* /").replace("\n", " ")) + " (disassembly fallback below) */");
           for (Instruction ins : l.getInstructions(f.getBody(), true)) w.println("// " + ins.getAddress() + "  " + ins.toString());
           w.println(); bad++; }
