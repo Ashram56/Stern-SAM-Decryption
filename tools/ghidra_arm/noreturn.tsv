@@ -1,0 +1,4 @@
+# functions that never return (infinite loop after the halt strobe); set no-return so callers stop cleanly (code: 0x118a8 io_reg_110000a_write_strobe(1) then loop)
+000001d8
+000118a8
+000118ac
