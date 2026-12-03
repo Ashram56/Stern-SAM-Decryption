@@ -35,5 +35,14 @@ Symptom: a function that fails with "Overlapping input varnodes" whose first ins
 ## Fifth fix: "Low-level Error: Overlapping input varnodes" (retry with D, X, Y, U parameters)
 Symptom: a function whose first instruction is a `PSHS` of A / B (inputs) and that also uses D, X, U fails to decompile with `Low-level Error: Overlapping input varnodes` although no single instruction mixes overlapping registers (probe: `ghidra_overlap_probe.java` in the MM repository). Fix in `WpcExport.java`: on that exact message, `setCustomVariableStorage(true)` and `replaceParameters` with the whole registers D, X, Y, U, then decompile again; the text carries a `retry:` comment. MM 1.09c: 31:5040 and 39:41f2 now decompile (0 failures out of 5,419). The instruction that triggers the overlap was not isolated; the parameters are a modelling choice, not ROM facts.
 
+## Sixth fix (SAM / ARM): constants folded from writable data imported as read-only (Star Trek LE 1.61, 2026-12-03)
+Symptom: absurd constants in a decompiled function (`bitmap_draw(0xdf0454e1, ...)`, `x = 0x38cb033b`), "Removing unreachable block" warnings, branches that
+vanish; elsewhere "lost pc-relative literals" (task fields +0x30/+0x34 that seem to come from nowhere). Cause: the SAM OS image 0..end (copied to the on-chip
+SRAM at reset) was imported as one read-only block, but its tail after the last function's literal pool is initialised data the code writes at run time
+(e.g. the current settings pointer). Ghidra folds loads from read-only memory into constants, so `*(ptr) + 0x34` became a number and every table indexed by
+it became garbage. Fix: split the block at the end of the code (last function + its literal pool): code read-only, data writable (Star Trek: OS 0..0x2fe64,
+OSDATA 0x2fe64..0x339e8 in `tools/ghidra/STSetup.java`), then re-export. Result: 582 of 4026 functions changed, 0 failures. Check on every SAM game: find the
+first word after the last function of the OS image and make what follows writable; any name or rule whose evidence was a folded constant is re-read.
+
 ## Rule: no manual reading before the tool fix has been tried (owner, 2026-12-01)
 Aucune lecture manuelle (désassemblage, listing de repli, décodage à la main) tant que la correction de Ghidra (ou de l'outil générateur) n'a pas été tentée. Ordre obligatoire: message exact de l'outil → construction en cause → correction de l'outil (cspec / SLEIGH, déclaration inline, override de flux, fusion de queue, retry d'export) → régénération → documentation ici → lecture du résultat. Le listing de repli n'est admis qu'après une tentative de correction documentée et échouée, avec l'indication de ce qui a échoué. Cas d'école: MM 1.09c 31:5040 / 39:41f2 / 39:5644 lus à la main le 1/12 avant que `WPC_MERGE_TAILS` et le retry `D,X,Y,U` n'existent; tout ce qui a été conclu sur le repli doit être revalidé sur la décompilation corrigée.
