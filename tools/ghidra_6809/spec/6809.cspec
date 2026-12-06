@@ -31,4 +31,35 @@
       </unaffected>
     </prototype>
   </default_proto>
+  <prototype name="__flagret" extrapop="2" stackshift="2">
+      <input>
+        <pentry minsize="1" maxsize="2">
+          <register name="D"/>
+        </pentry>
+        <pentry minsize="2" maxsize="2">
+          <register name="X"/>
+        </pentry>
+        <pentry minsize="2" maxsize="2">
+          <register name="Y"/>
+        </pentry>
+        <pentry minsize="2" maxsize="2">
+          <register name="U"/>
+        </pentry>
+      </input>
+      <output>
+        <pentry minsize="1" maxsize="1">
+          <register name="A"/>
+        </pentry>
+        <pentry minsize="1" maxsize="1">
+          <register name="CC"/>
+        </pentry>
+        <pentry minsize="2" maxsize="2">
+          <addr space="join" piece1="CC" piece2="A"/>
+        </pentry>
+      </output>
+      <unaffected>
+        <register name="S"/>
+      </unaffected>
+  </prototype>
+
 </compiler_spec>
