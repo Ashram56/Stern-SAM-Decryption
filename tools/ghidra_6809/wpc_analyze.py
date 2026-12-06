@@ -25,7 +25,7 @@ class Rom:
     def __init__(s, d):
         s.d = d; s.n = len(d) // 0x4000            # number of 16 KB banks; the last two are the fixed area
         s.first = 0x40 - s.n if s.n <= 0x20 else 0   # 512 KB: banks 0x20-0x3f; 1 MB: 0x00-0x3f
-        s.banks = {}; s.memo = {}
+        s.banks = {}; s.memo = {}; s.inline = {}; s.noret = set()
         for b in range(s.first, 0x3e):
             o = (b - s.first) * 0x4000
             if any(x != 0xff for x in d[o + 1:o + 0x4000]): s.banks[b] = o
@@ -45,17 +45,25 @@ class Rom:
         if k not in s.memo: s.memo[k] = s._lf(a, b, need, maxn)
         return s.memo[k]
     def _lf(s, a, b, need, maxn):
-        """linear decode: no illegal opcode, at least `need` instructions, reaches a terminator."""
+        """linear decode: no illegal opcode, at least `need` instructions, reaches a terminator. The inline bytes after a call to a known inline-argument wrapper (s.inline, set once the wrappers are measured) are
+        skipped, and a call to a far-jump wrapper (s.noret) ends the function: a task / effect entry usually starts with such a call, and decoding its argument bytes as code made the entry look like data
+        (MM 1.09c: 113 of the 122 display-effect entries failed this test)."""
         try: o = s.off(b, a)
         except KeyError: return False
-        code = s.d[o:o + 600]; n = 0; pc = a
-        for i in s.md.disasm(code, a):
-            n += 1; m = i.mnemonic
+        code = s.d[o:o + 600]; n = 0; pos = 0
+        while pos < len(code):
+            ins = list(s.md.disasm(code[pos:pos + 8], a + pos, 1))
+            if not ins: return False
+            i = ins[0]; n += 1; m = i.mnemonic; start = pos; pos += i.size
             if m in ('rts', 'rti', 'jmp', 'bra', 'lbra') or (m in ('puls', 'pulu') and 'pc' in i.op_str):
+                if m == 'jmp' and code[start] == 0x7e and (code[start + 1] << 8 | code[start + 2]) in s.noret: return True
                 return n >= 1 and (n >= need or m in ('rts', 'rti'))
             if m in ('swi', 'swi2', 'swi3', 'sync', 'cwai', 'reset', 'illegal') or m.startswith('invalid'): return False
+            if code[start] == 0xbd:                     # jsr extended: a wrapper with inline bytes?
+                t = code[start + 1] << 8 | code[start + 2]
+                if t in s.noret: return n >= 1
+                pos += s.inline.get(t, 0)
             if n >= maxn: return True
-            pc = i.address + i.size
         return False
 
 def inline_wrappers(R, known=None):
@@ -187,6 +195,34 @@ def data_pointers(R, min_run, exclude):
                         if key not in exclude: found.setdefault(key, 'table %02x:%04x stride %d (run %d)' % (b, src, stride, len(run)))
     return found
 
+def word_tables(R, min_run=4, min_distinct=3, exclude=()):
+    """runs of 16-bit code pointers (stride 2, no bank byte: the target is in the table's own area, fixed >= 0x8000 or the same switched bank) of >= min_run consecutive records with >= min_distinct
+    distinct targets, every target decoding like a function (>= 2 instructions, ends in a terminator), **and the address of a record (the table start) is loaded as an immediate (`ldx #` / `ldu #` / `ldy #`) somewhere in the ROM**
+    (a table nothing points at is more likely text or graphics; without this test 7,899 targets were found on MM 1.09c, almost all noise). Dispatch tables indexed by a type byte are of this kind (MM 1.09c 3f:ed5b, the image decoder types);
+    data_pointers() only looks at stride 3..24 records with a bank byte."""
+    d = R.d; found = {}; imm = set(d[i + 1] << 8 | d[i + 2] for i in range(len(d) - 2) if d[i] in (0x8e, 0xce))
+    regions = [(b, o, 0x4000, 0x4000) for b, o in R.banks.items()] + [(0x3f, len(d) - 0x8000, 0x8000, 0x8000)]
+    for b, o, size, a0 in regions:
+        if b != 0x3f: continue          # in-bank tables: nearly every run points at data that decodes like code (1c:4f9a ...); the fixed area only
+        lo, hi = 0x8000, 0x10000
+        cand = [None] * size
+        for k in range(size - 1):
+            ad = d[o + k] << 8 | d[o + k + 1]
+            if lo <= ad < hi and not (a0 + k <= ad < a0 + k + 2) and R.looks_like_function(ad, b, 2): cand[k] = ad
+        k = 0
+        while k < size - 1:
+            if cand[k] is None: k += 1; continue
+            run = []; p = k
+            while p < size - 1 and cand[p] is not None: run.append((a0 + p, cand[p])); p += 2
+            j = next((i for i, x in enumerate(run) if x[0] in imm), None)         # the table starts where its address is loaded (earlier words may be unrelated data)
+            if j is not None: run = run[j:]
+            if j is not None and len(run) >= min_run and len(set(x[1] for x in run)) >= min_distinct:
+                for src, ad in run:
+                    key = (0x3f if ad >= 0x8000 else b, ad)
+                    if key not in exclude: found.setdefault(key, 'wtable %02x:%04x stride 2 (run %d)' % (b, src, len(run)))
+            k += 1                                    # next byte: a run of the other alignment may overlap this one
+    return found
+
 def direct_calls(R):
     """JSR / JMP (extended) targets: fixed-area targets seen once or more, in-bank targets (0x4000-0x7fff, same bank) seen from
     >= 2 sites; the target must decode like a function. Recursive descent misses them when the call site sits in
@@ -218,9 +254,11 @@ def main():
         if nw == wr: break
         wr = nw
     print('inline wrappers', len(wr))
+    R.memo.clear()
     sites = call_sites(R, wr)
     nr = never_returning(R, wr); print('far-jump style wrappers (pointer after the call, no return)', ['%04x' % t for t in nr])
     wr.update({t: (3, c) for t, c in nr.items()}); sites = call_sites(R, wr)
+    R.inline = {t: v[0] for t, v in wr.items() if t not in nr}; R.noret = set(nr); R.memo.clear()     # looks_like_function now knows the inline bytes (task / effect entries start with such a call)
     slots, s1 = pointer_slots(R, wr, sites); print('pointer slots', {'%04x+%d' % k: v for k, v in slots.items()})
     ptr = {}; [ptr.setdefault(t, k) for (t, k) in sorted(slots, key=lambda x: x[1])]
     names = {}; far = [t for t in ptr if wr[t][0] == 3 and ptr[t] == 0 and t not in nr]
@@ -236,10 +274,11 @@ def main():
         print('bank-local inline wrapper %02x:%04x, %d bytes, %d calls' % (bk, t, n, c))
     s2 = data_pointers(R, a.min_run, set(s1)) if not a.no_tables else {}
     s3 = direct_calls(R) if a.direct else {}; print('direct jsr/jmp targets', len(s3))
-    seeds = dict(s1); [seeds.setdefault(k, v) for k, v in s3.items()]; [seeds.setdefault(k, v) for k, v in s2.items()]
+    s4 = word_tables(R, exclude=set(s1)) if not a.no_tables else {}; print('word-table (stride 2) targets', len(s4))
+    seeds = dict(s1); [seeds.setdefault(k, v) for k, v in s3.items()]; [seeds.setdefault(k, v) for k, v in s2.items()]; [seeds.setdefault(k, v) for k, v in s4.items()]
     w = csv.writer(open(os.path.join(a.out, 'seeds.csv'), 'w', newline=''))
     for (b, ad), src in sorted(seeds.items()): w.writerow(['fix' if b == 0x3f or ad >= 0x8000 else '%02x' % b, '%04x' % ad, src])
-    print('seeds', len(seeds), '(call-site pointers %d, data tables %d)' % (len(s1), len(s2)))
+    print('seeds', len(seeds), '(call-site pointers %d, data tables %d, word tables %d)' % (len(s1), len(s2), len(s4)))
     if a.stats:
         gt = set()
         for l in open(a.stats):

@@ -29,6 +29,17 @@ public class WpcSeeds extends GhidraScript {
     }
     return made;
   }
+  // a table of >= 16 records ("(run N)" in the seed reason) is strong evidence that every record is an entry (MM 1.09c: the 122 display-effect entries, 35 records in one run): such an entry is
+  // kept when its flow ends in code that is already decoded (the effect routine runs on into a neighbouring function) and never runs into undecoded bytes
+  boolean strongTable(String reason) { java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\(run (\\d+)\\)").matcher(reason); return m.find() && Integer.parseInt(m.group(1)) >= 16 && strideOf(reason) <= 8; }
+  int strideOf(String reason) { java.util.regex.Matcher m = java.util.regex.Pattern.compile("stride (\\d+)").matcher(reason); return m.find() ? Integer.parseInt(m.group(1)) : 99; }   // a long run of 24-byte records is graphics data that decodes like code (MM 1.09c bank 0: run 115)
+  boolean dangling(Function f) { Listing l = currentProgram.getListing();
+    for (Instruction i : l.getInstructions(f.getBody(), true)) { Address ft = i.getFallThrough(); if (i.getFlowType().hasFallthrough() && ft != null && l.getInstructionAt(ft) == null) return true; } return false; }
+  // a branch / jump / call whose target is not decoded after the flow was followed: the disassembly ran into data (MM 1.09c bank 6, run of 24-byte records of graphics: `bra` into bytes that are no instruction)
+  boolean badFlow(Function f) { Listing l = currentProgram.getListing();
+    for (Instruction i : l.getInstructions(f.getBody(), true)) { if (i.getFlowType().isComputed()) continue;
+      for (Address t : i.getFlows()) { MemoryBlock mb = currentProgram.getMemory().getBlock(t); if (mb != null && mb.isInitialized() && l.getInstructionAt(t) == null) return true; } }
+    return false; }
   // tier 3: gap fill
   int fillGaps() throws Exception {
     Listing l = currentProgram.getListing(); int made = 0;
@@ -65,7 +76,7 @@ public class WpcSeeds extends GhidraScript {
       Instruction ins = getInstructionAt(ad); if (ins == null) { disassemble(ad); ins = getInstructionAt(ad); }
       if (ins != null) { ins.setFlowOverride(FlowOverride.CALL_RETURN); n++; }
     } } catch (Exception e) { println("flow overrides: " + e); }
-    if ("1".equals(System.getenv("WPC_INDIRECT_JMP_AS_CALL"))) {   // every computed jump: no invented switch cases (their tables are unbounded for Ghidra)
+    if (!"0".equals(System.getenv("WPC_INDIRECT_JMP_AS_CALL"))) {   // default ON (set 0 to turn off)   // every computed jump: no invented switch cases (their tables are unbounded for Ghidra)
       int m = 0; for (Instruction ins : currentProgram.getListing().getInstructions(true)) { if (ins.getFlowType().isJump() && ins.getFlowType().isComputed()) { ins.setFlowOverride(FlowOverride.CALL_RETURN); m++; } }
       println("computed jumps made CALL_RETURN: " + m);
     }
@@ -105,10 +116,10 @@ public class WpcSeeds extends GhidraScript {
     AddressSpace sp = currentProgram.getAddressFactory().getDefaultAddressSpace();
     List<Object[]> cand = new ArrayList<>();
     for (String line : Files.readAllLines(Paths.get(args[0]))) {
-      String[] p = line.split(",", 3); if (p.length < 3 || !p[2].startsWith("table")) continue;
+      String[] p = line.split(",", 3); if (p.length < 3 || !(p[2].startsWith("table") || p[2].startsWith("wtable"))) continue;
       int v = Integer.parseInt(p[1].trim(), 16); Address ad;
       if (p[0].equals("fix")) ad = sp.getAddress(v); else { MemoryBlock b = mem.getBlock("BANK" + p[0].trim().toUpperCase()); if (b == null) continue; ad = b.getStart().add(v - 0x4000); }
-      cand.add(new Object[]{ad, p[2]});
+      cand.add(new Object[]{ad, p[2]});   // p[2]: "table ..." (records addr16 + bank) or "wtable ..." (stride-2 word table, fixed area: dispatch stubs such as `ldu #body ; jmp common`, 2 instructions are enough)
     }
     int total = 0, rounds = 0, rejected = 0, skipped = 0;
     for (; rounds < 6; rounds++) {
@@ -122,14 +133,26 @@ public class WpcSeeds extends GhidraScript {
         Function f = createFunction(ad, nm(ad, "tbl_"));
         boolean ok = f != null;
         if (ok) { int n = 0; for (Instruction i : l.getInstructions(f.getBody(), true)) { n++; String m = i.getMnemonicString().toLowerCase(); if (m.startsWith("swi") || m.equals("sync") || m.equals("cwai")) ok = false; }
-          Instruction last = l.getInstructionContaining(f.getBody().getMaxAddress()); ok = ok && n >= 4 && last != null && last.getFlowType().isTerminal(); }
+          Instruction last = l.getInstructionContaining(f.getBody().getMaxAddress()); ok = ok && n >= (((String) c[1]).startsWith("wtable") ? 2 : 4) && last != null && (last.getFlowType().isTerminal() || (strongTable((String) c[1]) && !dangling(f)) || (((String) c[1]).startsWith("wtable") && last.getFlowType().isJump() && !last.getFlowType().isConditional()));
+          if (ok && badFlow(f)) ok = false;   // a stub ends in `jmp common` (a computed jump until applyFlowOverrides)
+          if (ok && ((String) c[1]).startsWith("wtable")) {   // word-table targets are judged harder: an instruction that falls through to undecoded bytes means the flow ran into data (MM 1.09c 3f:84b7, d774, e696 were such)
+            for (Instruction i : l.getInstructions(f.getBody(), true)) { Address ft = i.getFallThrough(); if (i.getFlowType().hasFallthrough() && ft != null && l.getInstructionAt(ft) == null) { ok = false; break; } } } }
         if (!ok) { if (f != null) { AddressSet bs = new AddressSet(f.getBody()); removeFunction(f); clearListing(bs.subtract(decoded)); } else { clearListing(ad, ad); } rejected++; continue; }
         added++; total++; decoded.add(f.getBody());
+        // a dispatch stub `ldu #body ; jmp common` hands `body` to the common routine, which calls it (`jsr ,u`): the body is code nothing else points at (MM 1.09c 3f:f773 -> f779, 3f:f77f -> f785, f863 -> f869, f9a5 -> f9ab)
+        if (((String) c[1]).startsWith("wtable")) { Instruction first = l.getInstructionAt(ad); String fm = first == null ? "" : first.getMnemonicString().toUpperCase();
+          if ((fm.equals("LDU") || fm.equals("LDX") || fm.equals("LDY")) && first.getNumOperands() == 1 && first.getScalar(0) != null) {
+            Address tb = sp.getAddress(first.getScalar(0).getUnsignedValue());
+            if (tb.getOffset() >= 0x8000 && tb.getOffset() < 0x10000 && getFunctionAt(tb) == null && getFunctionContaining(tb) == null && getDataContaining(tb) == null && (l.getInstructionAt(tb) != null || (getInstructionContaining(tb) == null && disassemble(tb)))) {
+              if (createFunction(tb, nm(tb, "stubbody_")) != null) { added++; total++; } } } }
       }
       analyzeChanges(currentProgram);
       if (added == 0) break;
     }
     println("table seeds: candidates " + cand.size() + ", functions added " + total + ", rejected " + rejected + ", in already-decoded territory (counted per round) " + skipped + ", rounds " + (rounds + 1));
+    // the bodies that dispatch stubs hand to a common routine (`ldu #body ; jmp common`, MM 1.09c 3f:f773 -> f779) are right after the stub: one more gap pass, and the call targets of what it decoded
+    int more = 0; for (int r = 0; r < 4; r++) { int c = fillCallTargets() + fillGaps(); more += c; if (c == 0) break; analyzeChanges(currentProgram); }
+    println("after table seeds: call-target / gap functions added " + more);
     applyFlowOverrides();   // again: code decoded by the tiers above
     dropBogusFunctions();
   }
