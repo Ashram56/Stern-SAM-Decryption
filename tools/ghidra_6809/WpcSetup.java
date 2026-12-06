@@ -125,7 +125,7 @@ public class WpcSetup extends GhidraScript {
             Address ad = p[1].equals("fix") ? a(v) : bankBase.get(Integer.parseInt(p[1], 16)).getNewAddress(v);
             if (getInstructionAt(ad) == null && getDataAt(ad) == null) { if (disassemble(ad)) seeded++; } } catch (Exception e) { } continue; }
         if (p[0].equals("inline")) continue;
-        if (p.length > 2 && p[2].startsWith("table")) continue;   // tier 2: WpcSeeds.java, after the analysis
+        if (p.length > 2 && (p[2].startsWith("table") || p[2].startsWith("wtable"))) continue;   // tier 2: WpcSeeds.java, after the analysis
         try { int v = Integer.parseInt(p[1].trim(), 16);
           Address ad = p[0].equals("fix") ? a(v) : bankBase.get(Integer.parseInt(p[0], 16)).getNewAddress(v);
           if (getFunctionAt(ad) != null) continue; disassemble(ad); if (createFunction(ad, (p.length > 2 && p[2].startsWith("jsr")) ? "jsr_" + ad.toString().replace("BANK", "b").replace("::", "_").toLowerCase() : null) != null) seeded++;

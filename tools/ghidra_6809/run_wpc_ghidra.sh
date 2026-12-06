@@ -7,9 +7,11 @@
 #        -> wpc_coverage.py (what no function covers)
 # output in WORK_DIR: decomp.c, decomp.c.functions.csv, decomp.c.coverage.csv, coverage.md, analysis/{inline,seeds,os_labels}.csv, ghidra.log
 # Names given to functions: call_*, gap_*, tbl_* mark the functions made by the generic passes (filter them when judging quality).
-# env (optional): WPC_INDIRECT_JMP_AS_CALL=1 makes every computed jump a call-return (no switch cases invented from unbounded tables);
+# env (optional): WPC_INDIRECT_JMP_AS_CALL (default 1, set by this script) makes every computed jump a call-return (no switch cases invented from unbounded tables; 0 turns it off);
+#   WPC_NO_FLAG_RETURN=1 turns off the flag-returning detection (calling convention __flagret, WpcExport);
 #   WPC_FLOW_OVERRIDES=file lists Ghidra addresses (e.g. `b0d0`, `BANK2A::4fd5`) whose instruction becomes a call-return.
 set -e
+export WPC_INDIRECT_JMP_AS_CALL=${WPC_INDIRECT_JMP_AS_CALL:-1}   # without it a run silently loses ~350 functions (MM 1.09c: 5181 functions and 82 halt_baddata instead of 5530 and 13)
 G=$1; R=$2; W=$3; L=${4:--}; S=$(cd "$(dirname "$0")" && pwd); mkdir -p "$W/proj" "$W/analysis"
 python3 "$S/wpc_analyze.py" "$R" "$W/analysis" | tee "$W/analysis.log"
 if [ -f "$S/os_signatures/wpc95_os.json" ]; then
@@ -21,5 +23,5 @@ printf '\0' > "$W/dummy.bin"
 "$G/support/analyzeHeadless" "$W/proj" wpc -import "$W/dummy.bin" -overwrite -loader BinaryLoader -processor 6809:BE:16:default -scriptPath "$S" \
   -preScript WpcSetup.java "$R" "$W/analysis/inline.csv" "$L" "$W/analysis/seeds.csv" \
   -postScript WpcSeeds.java "$W/analysis/seeds.csv" -postScript WpcExport.java "$W/decomp.c" > "$W/ghidra.log" 2>&1
-grep -E 'inline sites|seeded|call-target|gap fill|table seeds|decompiled' "$W/ghidra.log" | sed 's/^INFO  //; s/ (GhidraScript).*//' | cut -c1-200
+grep -E 'inline sites|seeded|call-target|gap fill|table seeds|decompiled|flag-returning' "$W/ghidra.log" | sed 's/^INFO  //; s/ (GhidraScript).*//' | cut -c1-200
 python3 "$S/wpc_coverage.py" "$R" "$W/decomp.c.coverage.csv" "$W/coverage.md" "$W/coverage_classified.csv"
