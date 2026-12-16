@@ -11,12 +11,30 @@ import ghidra.program.model.address.*;
 import ghidra.program.model.listing.*;
 import ghidra.program.model.mem.*;
 import java.io.*;
+import java.nio.file.*;
 
 public class WpcExport extends GhidraScript {
   public void run() throws Exception {
     String out = getScriptArgs()[0]; Listing l = currentProgram.getListing();
     DecompInterface di = new DecompInterface(); DecompileOptions o = new DecompileOptions(); o.setPRECommentIncluded(true); o.setEOLCommentIncluded(true); di.setOptions(o); di.toggleCCode(true); di.toggleSyntaxTree(false); di.openProgram(currentProgram);
     int n = 0, bad = 0;
+    // env WPC_REG_PARAMS = file `entry,regs` made by wpc_regargs.py: declare the registers a function reads before writing (D = A and/or B, X, Y, U) as its parameters BEFORE any decompile,
+    // so every call site passes them (`lda #0x55 ; jsr c133` -> call_c133(0x55..) instead of call_c133(); AFM 1.13b 3f:bd9a)
+    String rp = System.getenv("WPC_REG_PARAMS");
+    if (rp != null && new File(rp).exists()) {
+      int set = 0;
+      for (String line : Files.readAllLines(Paths.get(rp))) {
+        String[] t = line.split(","); if (t.length < 2 || t[0].equals("entry")) continue;
+        Function f = null; for (Function g : l.getFunctions(true)) { if (g.getEntryPoint().toString().equals(t[0])) { f = g; break; } }
+        if (f == null) continue;
+        try {
+          f.setCustomVariableStorage(true); java.util.List<Variable> ps = new java.util.ArrayList<>();
+          for (char c : t[1].toCharArray()) { Register rg = currentProgram.getRegister(String.valueOf(c)); if (rg != null) ps.add(new ParameterImpl("in_" + c, new Undefined2DataType(), rg, currentProgram)); }
+          f.replaceParameters(ps, Function.FunctionUpdateType.CUSTOM_STORAGE, true, SourceType.USER_DEFINED); set++;
+        } catch (Exception e) { println("reg params failed " + t[0] + ": " + e); }
+      }
+      println("register parameters declared: " + set);
+    }
     try (PrintWriter w = new PrintWriter(new FileWriter(out)); PrintWriter fc = new PrintWriter(new FileWriter(out + ".functions.csv"))) {
       fc.println("entry,name,bytes,decompiled");
       for (Function f : l.getFunctions(true)) {
