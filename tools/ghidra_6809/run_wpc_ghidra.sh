@@ -9,6 +9,7 @@
 # Names given to functions: call_*, gap_*, tbl_* mark the functions made by the generic passes (filter them when judging quality).
 # env (optional): WPC_REG_PARAMS=file (from wpc_regargs.py, second pass) declares the register inputs of each function so call sites keep their arguments; WPC_INDIRECT_JMP_AS_CALL=1 makes every computed jump a call-return (no switch cases invented from unbounded tables);
 #   WPC_FLOW_OVERRIDES=file lists Ghidra addresses (e.g. `b0d0`, `BANK2A::4fd5`) whose instruction becomes a call-return.
+#   WPC_JMP_TAILS=file lists addresses (e.g. `c6aa`) of shared code reached by many `jmp` (task-end epilogue): each jmp becomes a call-return and the tail a function.
 set -e
 G=$1; R=$2; W=$3; L=${4:--}; S=$(cd "$(dirname "$0")" && pwd); mkdir -p "$W/proj" "$W/analysis"
 python3 "$S/wpc_analyze.py" "$R" "$W/analysis" | tee "$W/analysis.log"

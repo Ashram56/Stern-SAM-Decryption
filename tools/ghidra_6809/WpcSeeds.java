@@ -95,8 +95,33 @@ public class WpcSeeds extends GhidraScript {
     } } catch (Exception e) { println("merge tails: " + e); }
     println("tails merged: " + n);
   }
+  // Shared jump tails (env WPC_JMP_TAILS = file, one Ghidra address per line, e.g. `c6aa`): code that many functions reach by `jmp` (a task-end epilogue,
+  // AFM 3f:c6aa: 74 sites). Ghidra keeps such a tail as a label inside every function that jumps to it (its body is then copied into each decompilation and the
+  // function seems to run on into the OS). Each `jmp` to the tail becomes CALL_RETURN, the tail becomes a function and the jumping functions are rebuilt.
+  void applyJmpTails() {
+    String f = System.getenv("WPC_JMP_TAILS"); int n = 0, fx = 0;
+    if (f == null || f.isEmpty()) return;
+    try { for (String line : Files.readAllLines(Paths.get(f))) {
+      line = line.trim(); if (line.isEmpty() || line.startsWith("#")) continue;
+      Address t = currentProgram.getAddressFactory().getAddress(line.split("[ ,]")[0]); if (t == null) continue;
+      Function ft = getFunctionAt(t); if (ft == null) { disassemble(t); }
+      Set<Address> entries = new HashSet<>();
+      for (Instruction ins : currentProgram.getListing().getInstructions(true)) {
+        if (!ins.getFlowType().isJump() || ins.getFlowType().isConditional() || ins.getFlowType().isComputed()) continue;
+        Address[] fl = ins.getFlows(); if (fl.length != 1 || !fl[0].equals(t)) continue;
+        ins.setFlowOverride(FlowOverride.CALL_RETURN); n++;
+        Function c = currentProgram.getFunctionManager().getFunctionContaining(ins.getAddress()); if (c != null && !c.getEntryPoint().equals(t)) entries.add(c.getEntryPoint());
+      }
+      Function old = getFunctionAt(t); if (old != null) removeFunction(old);
+      createFunction(t, "tail_" + t.toString().replace("::", "_"));
+      for (Address e : entries) { Function c = getFunctionAt(e); if (c != null) removeFunction(c); disassemble(e); createFunction(e, null); fx++; }
+    } } catch (Exception e) { println("jmp tails: " + e); }
+    analyzeChanges(currentProgram);
+    println("jump tails: jumps made call-return " + n + ", functions rebuilt " + fx);
+  }
   public void run() throws Exception {
     applyFlowOverrides();
+    applyJmpTails();
     String[] args = getScriptArgs(); int callTotal = 0; for (int r = 0; r < 4; r++) { int c = fillCallTargets(); callTotal += c; if (c == 0) break; analyzeChanges(currentProgram); } println("call-target functions added: " + callTotal);
     int gapTotal = 0; for (int r = 0; r < 6; r++) { int g = fillGaps(); gapTotal += g; if (g == 0) break; analyzeChanges(currentProgram); }
     println("gap fill: functions added " + gapTotal);
