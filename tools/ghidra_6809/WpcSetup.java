@@ -83,7 +83,9 @@ public class WpcSetup extends GhidraScript {
       try {
         if (n < 0 || noret.contains(siteT.get(i))) { // script interpreter / far jump: bytecode follows, native flow does not resume here
           disassemble(site); Instruction si = getInstructionAt(site); if (si != null) si.setFlowOverride(ghidra.program.model.listing.FlowOverride.CALL_RETURN);
-          setEOLComment(site, "script_call: bytecode follows"); sites++; continue;
+          setEOLComment(site, "script_call: bytecode follows");
+          { StringBuilder fb = new StringBuilder("jump_args"); for (int k = 0; k < 3; k++) fb.append(String.format(" %02x", getByte(site.add(3 + k)) & 0xff)); setPreComment(site, fb.toString() + " (far jump: hi lo bank; a script: first bytes)"); }   // the decompile keeps the bytes that follow (AFM 35:5243: far jump to 3d:6e60 was shown as a bare far_jump())
+          sites++; continue;
         }
         disassemble(site);
         Instruction ins = getInstructionAt(site); if (ins == null) continue;
