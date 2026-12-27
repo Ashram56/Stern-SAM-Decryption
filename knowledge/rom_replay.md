@@ -20,3 +20,10 @@ It stays distinct from a **capture**: a PinMAME / MAME run of a whole emulated m
 5. **Confirm, do not replace, the decompile**: a replay value is kept when the decompiled routine explains it; a value the code cannot explain is a bug in the replay.
 
 Examples already in the repository's method: [decode_tricks_and_method.md](decode_tricks_and_method.md) section 1 (one routine in Unicorn, forced RNG, simulated game state).
+
+## Starting a game in a whole-machine replay (owner's rule, 2026-12-27)
+**Always use FREE PLAY and put balls in the trough.** What this takes on a real ROM (Lord of the Rings, Whitestar, label `replay`):
+- **Set free play in the battery RAM, then power up again.** Written while the game runs, it does not light the START lamp, and the START handler can test that lamp (LOTR fix:8DB2). Let the ROM load its factory settings once, set the adjustment, **recompute the settings checksum the way the ROM does** (LOTR: `$1FC1` = sum of 99 bytes from `$1E00`, fix:997F; otherwise the ROM restores the defaults), keep that memory and start from it. This also skips the first power-up count-down.
+- **Close the trough switches and answer the coils**: up-kicker pulse -> one ball leaves the trough and closes the shooter lane; plunge opens it; drain closes a trough switch again. The ROM then serves, scores, ends balls and changes players by itself, with no forced state.
+- **Check the switch numbering on the ROM's own handlers** (which handler runs when one switch closes) before trusting a matrix formula: an off-by-one looks like a game that refuses to start.
+- **Two boards on a bus**: a sender may give up a packet after its length byte and start another. The reader must drop a packet that stays incomplete (LOTR: bytes 2.1 ms apart at most inside a packet, dropped after 20 ms).
