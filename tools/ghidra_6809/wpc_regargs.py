@@ -80,7 +80,7 @@ CONDB = {'bcc', 'bcs', 'beq', 'bne', 'bmi', 'bpl', 'bhi', 'bls', 'bge', 'blt', '
 CCW = ('add', 'sub', 'cmp', 'ld', 'tst', 'and', 'or', 'eor', 'inc', 'dec', 'neg', 'com', 'clr', 'lsl', 'lsr', 'asl', 'asr', 'rol', 'ror', 'mul', 'adc', 'sbc', 'bit', 'sex', 'abx', 'daa', 'andcc', 'orcc', 'st')
 OUTS = {k: set() for k in funcs}   # registers read by some caller right after the call
 def after_call(bank, a):
-    seen = set(); w = set(); n = 0
+    seen = set(); w = set(); n = 0; jumps = 0
     while n < 10:
         d = decode(bank, a)
         if d is None: break
@@ -93,6 +93,8 @@ def after_call(bank, a):
             ck = (0x3f if tgt >= 0x8000 else bank, tgt)
             if ck in funcs: seen |= IN[ck] - w
             break
+        if m in ('bra', 'lbra', 'jmp') and tgt is not None and 0x4000 <= tgt < 0x8000 and jumps < 2:   # unconditional jump: the registers are read at its target
+            a = tgt; jumps += 1; continue
         if m in ('rts', 'rti', 'bra', 'lbra', 'jmp', 'puls', 'pulu') or m in ('bsr', 'jsr', 'lbsr'): break
         w |= wr
         if m.startswith(CCW): w.add('CC')
