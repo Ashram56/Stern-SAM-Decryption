@@ -88,13 +88,15 @@ public class WpcSetup extends GhidraScript {
           sites++; continue;
         }
         disassemble(site);
-        Instruction ins = getInstructionAt(site); if (ins == null) continue;
+        Instruction ins = getInstructionAt(site); if (ins == null) { println("inline site not code " + site); continue; }
         ins.setFallThrough(site.add(3 + n));
         StringBuilder sb = new StringBuilder("args"); for (int k = 0; k < n; k++) sb.append(String.format(" %02x", getByte(site.add(3 + k)) & 0xff));
         setPreComment(site, sb.toString()); // shown by the decompiler above the call, so the C keeps the inline arguments
         disassemble(site.add(3 + n)); sites++;
-      } catch (Exception e) { }
+      } catch (Exception e) { println("inline site failed " + site + ": " + e); }
     }
+    try { java.io.PrintWriter sw = new java.io.PrintWriter(Paths.get(args[1]).getParent().resolve("inline_sites.csv").toFile()); sw.println("site,n,target"); for (int i = 0; i < siteAt.size(); i++) sw.println(siteAt.get(i) + "," + siteN.get(i) + "," + Integer.toHexString(siteT.get(i))); sw.close(); } catch (Exception e) { println("inline_sites.csv failed " + e); }
+    { int lost = 0; for (int i = 0; i < siteAt.size(); i++) { if (siteN.get(i) <= 0) continue; String pc = currentProgram.getListing().getComment(CodeUnit.PRE_COMMENT, siteAt.get(i)); if (pc == null || !pc.startsWith("args")) { lost++; println("site without args comment: " + siteAt.get(i) + " target " + Integer.toHexString(siteT.get(i)) + " n " + siteN.get(i) + " instr " + (currentProgram.getListing().getInstructionAt(siteAt.get(i)) != null)); } } println("sites without args comment after the loop: " + lost); }
     String[] vn = {"vec_reserved", "vec_swi3", "vec_swi2", "vec_firq", "vec_irq", "vec_swi", "vec_nmi", "vec_reset"};
     int vo = rom.length - 0x10;
     for (int i = 0; i < 8; i++) {

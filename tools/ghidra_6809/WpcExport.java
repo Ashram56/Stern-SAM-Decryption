@@ -17,6 +17,17 @@ import java.nio.file.*;
 public class WpcExport extends GhidraScript {
   public void run() throws Exception {
     String out = getScriptArgs()[0]; Listing l = currentProgram.getListing();
+    // the inline-argument sites set by WpcSetup are lost where WpcSeeds re-creates a function (the listing is cleared and the call is decoded again with the default fall-through): apply them again from analysis/inline_sites.csv
+    try {
+      java.nio.file.Path sp = java.nio.file.Paths.get(getScriptArgs()[0]).toAbsolutePath().getParent().resolve("analysis").resolve("inline_sites.csv");
+      if (java.nio.file.Files.exists(sp)) { int fixed = 0, bad = 0; boolean first = true; Listing ll = currentProgram.getListing();
+        for (String ln : java.nio.file.Files.readAllLines(sp)) { if (first) { first = false; continue; } String[] q = ln.split(","); if (q.length < 3) continue; int n = Integer.parseInt(q[1]); if (n <= 0) continue;
+          try { Address st = currentProgram.getAddressFactory().getAddress(q[0]); Instruction in = ll.getInstructionAt(st); if (in == null) continue; String pc = ll.getComment(CodeUnit.PRE_COMMENT, st);
+            if (pc != null && pc.startsWith("jump_args")) continue; if (pc != null && pc.startsWith("args") && in.getFallThrough() != null && in.getFallThrough().equals(st.add(3 + n))) continue;
+            StringBuilder sb = new StringBuilder("args"); for (int k = 0; k < n; k++) sb.append(String.format(" %02x", currentProgram.getMemory().getByte(st.add(3 + k)) & 0xff));
+            ll.clearCodeUnits(st.add(3), st.add(2 + n), false); in = ll.getInstructionAt(st); if (in == null) continue; in.setFallThrough(st.add(3 + n)); ll.setComment(st, CodeUnit.PRE_COMMENT, sb.toString()); fixed++; } catch (Exception ex) { bad++; } }
+        println("inline sites re-applied before the export: " + fixed + ", failed " + bad); }
+    } catch (Exception ex) { println("inline site re-apply failed: " + ex); }
     DecompInterface di = new DecompInterface(); DecompileOptions o = new DecompileOptions(); o.setPRECommentIncluded(true); o.setEOLCommentIncluded(true); di.setOptions(o); di.toggleCCode(true); di.toggleSyntaxTree(false); di.openProgram(currentProgram);
     int n = 0, bad = 0;
     // env WPC_REG_PARAMS = file `entry,regs` made by wpc_regargs.py: declare the registers a function reads before writing (D = A and/or B, X, Y, U) as its parameters BEFORE any decompile,
@@ -68,7 +79,7 @@ public class WpcExport extends GhidraScript {
         if (ok) { w.print(retried); String cs = r.getDecompiledFunction().getC(); w.println(cs);
           // the decompiler drops some pre-comments (merged statements, duplicated tails): list every inline-argument site of the body when the C shows fewer `args` comments than the listing has
           { StringBuilder sl = new StringBuilder(); int nl = 0, nc = 0; for (int ix = cs.indexOf("/* args "); ix >= 0; ix = cs.indexOf("/* args ", ix + 1)) nc++;
-            for (Instruction ins : l.getInstructions(f.getBody(), true)) { String pc = l.getComment(CodeUnit.PRE_COMMENT, ins.getAddress()); if (pc != null && pc.startsWith("args")) { nl++; ghidra.program.model.symbol.Reference[] rf = ins.getReferencesFrom(); String tg = "?"; for (ghidra.program.model.symbol.Reference rr : rf) if (rr.getReferenceType().isCall() || rr.getReferenceType().isJump()) { tg = rr.getToAddress().toString(); break; } sl.append(" ").append(ins.getAddress()).append("->").append(tg).append(":").append(pc.substring(4).trim().replace(" ", "")).append(";"); } }
+            for (Instruction ins : l.getInstructions(f.getBody(), true)) { String pc = l.getComment(CodeUnit.PRE_COMMENT, ins.getAddress()); if ((pc == null || !pc.startsWith("args")) && ins.getFlowType().isCall() && ins.getFallThrough() != null && ins.getFallThrough().compareTo(ins.getMaxAddress()) > 0 && ins.getFallThrough().subtract(ins.getMaxAddress()) > 1 && ins.getFallThrough().subtract(ins.getMaxAddress()) <= 12) { StringBuilder qb = new StringBuilder("args"); try { for (Address qa = ins.getMaxAddress().add(1); qa.compareTo(ins.getFallThrough()) < 0; qa = qa.add(1)) qb.append(String.format(" %02x", currentProgram.getMemory().getByte(qa) & 0xff)); pc = qb.toString() + " "; w.println("// no pre-comment at " + ins.getAddress() + " (bytes from the fall-through override)"); } catch (Exception ex) { } } if (pc != null && pc.startsWith("args")) { nl++; ghidra.program.model.symbol.Reference[] rf = ins.getReferencesFrom(); String tg = "?"; for (ghidra.program.model.symbol.Reference rr : rf) if (rr.getReferenceType().isCall() || rr.getReferenceType().isJump()) { tg = rr.getToAddress().toString(); break; } sl.append(" ").append(ins.getAddress()).append("->").append(tg).append(":").append(pc.substring(4).trim().replace(" ", "")).append(";"); } }
             if (nl > 0) w.println("/* inline sites in this function (site->target:bytes), the C above shows " + nc + " of " + nl + ":" + sl + " */"); } } else {
           w.println("/* decompile failed: " + (r == null ? "null" : String.valueOf(r.getErrorMessage()).replace("*/", "* /").replace("\n", " ")) + " (disassembly fallback below) */");
           for (Instruction ins : l.getInstructions(f.getBody(), true)) w.println("// " + ins.getAddress() + "  " + ins.toString());
