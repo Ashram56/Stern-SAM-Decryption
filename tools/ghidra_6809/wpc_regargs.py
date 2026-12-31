@@ -38,6 +38,14 @@ def decode(bank, a):
         if m == 'pshs': pushed = [x.strip().upper() for x in i.op_str.split(',') if x.strip().upper() in ('A', 'B')]  # stack order from the lowest address: A then B
         res = (i.size, m, rd, wr, tgt, sread, pushed); break
     insn[k] = res; return res
+def far_target(bank, a, size):
+    """generic far call `jsr 3f:8a05` + 3 inline bytes hi lo bank: the real callee key (bank, addr), or None"""
+    o = fo(bank, a + size)
+    if o + 3 > L: return None
+    hi, lo, bk = rom[o], rom[o + 1], rom[o + 2]; ad = hi << 8 | lo
+    if ad >= 0x8000: return (0x3f, ad)
+    return (bk, ad)
+FAR = 0x8a05
 IN = {k: set() for k in funcs}; OUT = {k: set() for k in funcs}
 def analyse(key):
     bank, a0 = key; seen = {}; work = [(a0, frozenset())]; inp = set(); wr_any = set(); n = 0; pend = []
@@ -52,6 +60,11 @@ def analyse(key):
         elif m in ('pshs', 'leas'): pend = []   # the stack moved: offsets no longer name the arguments
         if sread is not None and sread < len(pend) and a0 != 0 and sread >= 0 and pend[sread] in 'AB': inp.add(pend[sread])   # A/B pushed at entry (pshs a,b) and read back from the stack (`lda ,s`): a register argument (AFM 3f:bd9a)
         inp |= rd - w
+        if m == 'jsr' and tgt == FAR and far_target(bank, a, size) is not None:   # far call: the callee's inputs / outputs are the caller's (per target, not the generic wrapper's)
+            fk = far_target(bank, a, size)
+            if fk in funcs: inp |= IN[fk] - w; w2 = w | OUT[fk]; wr_any |= OUT.get(fk, set())
+            else: w2 = w
+            work.append((a + size + 3, frozenset(w2))); continue
         if m in ('bsr', 'jsr', 'lbsr') and tgt is not None:
             ck = (bank if tgt < 0x8000 else 0x3f, tgt)
             if tgt >= 0x8000: ck = (0x3f, tgt)
@@ -107,6 +120,8 @@ for key in funcs:
         d = decode(bank, a)
         if d is None: break
         size, m, rd, wr, tgt, sread, pushed = d
+        if m == 'jsr' and tgt == FAR and far_target(bank, a, size) in funcs:   # far call: what the caller reads after it is an output of the real callee
+            OUTS[far_target(bank, a, size)] |= after_call(bank, a + size + 3)
         if m in ('jsr', 'bsr', 'lbsr') and tgt is not None:
             ck = (0x3f if tgt >= 0x8000 else bank, tgt)
             if ck in funcs:
