@@ -4,7 +4,8 @@
 // Ghidra's analysis has not seen as code or data (candidates for missed code, or tables). Args: OUT_C [ROM_FILE]
 import ghidra.app.script.GhidraScript;
 import ghidra.program.model.symbol.SourceType;
-import ghidra.program.model.data.Undefined2DataType;
+import ghidra.program.model.data.*;
+import ghidra.program.model.pcode.Varnode;
 import ghidra.program.model.lang.Register;
 import ghidra.app.decompiler.*;
 import ghidra.program.model.address.*;
@@ -22,7 +23,7 @@ public class WpcExport extends GhidraScript {
     // so every call site passes them (`lda #0x55 ; jsr c133` -> call_c133(0x55..) instead of call_c133(); AFM 1.13b 3f:bd9a)
     String rp = System.getenv("WPC_REG_PARAMS");
     if (rp != null && new File(rp).exists()) {
-      int set = 0;
+      int set = 0, retSet = 0;
       for (String line : Files.readAllLines(Paths.get(rp))) {
         String[] t = line.split(","); if (t.length < 2 || t[0].equals("entry")) continue;
         Function f = null; for (Function g : l.getFunctions(true)) { if (g.getEntryPoint().toString().equals(t[0])) { f = g; break; } }
@@ -31,9 +32,21 @@ public class WpcExport extends GhidraScript {
           f.setCustomVariableStorage(true); java.util.List<Variable> ps = new java.util.ArrayList<>();
           for (char c : t[1].toCharArray()) { Register rg = currentProgram.getRegister(String.valueOf(c)); if (rg != null) ps.add(new ParameterImpl("in_" + c, new Undefined2DataType(), rg, currentProgram)); }
           f.replaceParameters(ps, Function.FunctionUpdateType.CUSTOM_STORAGE, true, SourceType.USER_DEFINED); set++;
+          // third column `ret` (wpc_regargs.py): output registers read by the callers (CC = carry / zero flags, D, X, Y, U; at most two joined with `+`): declared as the return storage, so a caller's
+          // `bcs` / `ldb` after the call reads the callee's result instead of an undefined register (AFM 3f:913d returns B and X; 3f:b4ca, 3f:879f return the carry)
+          if (t.length > 2 && !t[2].isEmpty()) {
+            try {
+              java.util.List<Varnode> vn = new java.util.ArrayList<>(); int sz = 0;
+              for (String rn : t[2].split("\\+")) { Register rg = currentProgram.getRegister(rn); if (rg != null) { vn.add(new Varnode(rg.getAddress(), rg.getMinimumByteSize())); sz += rg.getMinimumByteSize(); } }
+              if (!vn.isEmpty()) {
+                DataType dt = sz == 1 ? new Undefined1DataType() : sz == 2 ? new Undefined2DataType() : sz == 3 ? new Undefined3DataType() : new Undefined4DataType();
+                f.setReturn(dt, new VariableStorage(currentProgram, vn.toArray(new Varnode[0])), SourceType.USER_DEFINED); retSet++;
+              }
+            } catch (Exception e) { println("return storage failed " + t[0] + " " + t[2] + ": " + e); }
+          }
         } catch (Exception e) { println("reg params failed " + t[0] + ": " + e); }
       }
-      println("register parameters declared: " + set);
+      println("register parameters declared: " + set + ", return storages declared: " + retSet);
     }
     try (PrintWriter w = new PrintWriter(new FileWriter(out)); PrintWriter fc = new PrintWriter(new FileWriter(out + ".functions.csv"))) {
       fc.println("entry,name,bytes,decompiled");

@@ -4,7 +4,7 @@ Why: the 6809 passes arguments in A, B, X, Y, U; Ghidra's decompiler drops an ar
 because the calling convention lets every call clobber D and the callee's use of A is shadowed by the callee's own callee. This tool computes, per function, the registers READ BEFORE
 THEY ARE WRITTEN on some path (inputs), through bsr / jsr (a callee's inputs are inputs of the caller unless written before the call; a callee's registers count as written after it),
 and writes `entry,regs` (regs in D X Y U; A or B -> D) for WpcExport to declare as parameters. pshs / pshu (save) and puls / pulu (restore) are ignored.
-usage: wpc_regargs.py ROM FUNCTIONS_CSV OUT_CSV      (FUNCTIONS_CSV = WpcExport's <out>.functions.csv: entry is `addr` in the fixed bank or `BANKxx::addr`)"""
+usage: wpc_regargs.py ROM FUNCTIONS_CSV OUT_CSV [INLINE_CSV]  (third column `ret` = output registers that callers read after the call: CC when a conditional branch follows the call before any flag write (carry / zero result), D (A and/or B), X, Y, U; INLINE_CSV = analysis/inline.csv so the inline bytes of a call are skipped)      (FUNCTIONS_CSV = WpcExport's <out>.functions.csv: entry is `addr` in the fixed bank or `BANKxx::addr`)"""
 import sys, csv, capstone
 rom = open(sys.argv[1], 'rb').read(); L = len(rom)
 md = capstone.Cs(capstone.CS_ARCH_M680X, capstone.CS_MODE_M680X_6809); md.detail = True
@@ -71,9 +71,59 @@ for _ in range(6):
         i, w = analyse(k)
         if i != IN[k] or w != OUT[k]: IN[k], OUT[k] = i, w; changed = True
     if not changed: break
+INL = {}
+if len(sys.argv) > 4:
+    for r in csv.DictReader(open(sys.argv[4])):
+        try: INL[int(r['target'], 16)] = int(r['inline_bytes'])
+        except Exception: pass
+CONDB = {'bcc', 'bcs', 'beq', 'bne', 'bmi', 'bpl', 'bhi', 'bls', 'bge', 'blt', 'bgt', 'ble', 'bvc', 'bvs', 'lbcc', 'lbcs', 'lbeq', 'lbne', 'lbmi', 'lbpl', 'lbhi', 'lbls', 'lbge', 'lblt', 'lbgt', 'lble', 'lbvc', 'lbvs'}
+CCW = ('add', 'sub', 'cmp', 'ld', 'tst', 'and', 'or', 'eor', 'inc', 'dec', 'neg', 'com', 'clr', 'lsl', 'lsr', 'asl', 'asr', 'rol', 'ror', 'mul', 'adc', 'sbc', 'bit', 'sex', 'abx', 'daa', 'andcc', 'orcc', 'st')
+OUTS = {k: set() for k in funcs}   # registers read by some caller right after the call
+def after_call(bank, a):
+    seen = set(); w = set(); n = 0
+    while n < 10:
+        d = decode(bank, a)
+        if d is None: break
+        size, m, rd, wr, tgt, sread, pushed = d; n += 1
+        seen |= (rd - w)
+        if m in CONDB:
+            if 'CC' not in w: seen.add('CC')
+            break
+        if m in ('bsr', 'jsr', 'lbsr') and tgt is not None:
+            ck = (0x3f if tgt >= 0x8000 else bank, tgt)
+            if ck in funcs: seen |= IN[ck] - w
+            break
+        if m in ('rts', 'rti', 'bra', 'lbra', 'jmp', 'puls', 'pulu') or m in ('bsr', 'jsr', 'lbsr'): break
+        w |= wr
+        if m.startswith(CCW): w.add('CC')
+        a += size
+    return seen
+for key in funcs:
+    bank, a0 = key; o = fo(bank, a0)
+    a = a0; end = a0 + 4000
+    for _ in range(3000):
+        d = decode(bank, a)
+        if d is None: break
+        size, m, rd, wr, tgt, sread, pushed = d
+        if m in ('jsr', 'bsr', 'lbsr') and tgt is not None:
+            ck = (0x3f if tgt >= 0x8000 else bank, tgt)
+            if ck in funcs:
+                nxt = a + size + INL.get(tgt, 0) if tgt >= 0x8000 else a + size
+                OUTS[ck] |= after_call(bank, nxt)
+        if m in ('rts', 'rti', 'jmp', 'bra', 'lbra') or (m == 'puls' and 'pc' in str(d)): break
+        a += size
+        if a >= 0xffff or a < 0x4000: break
+RET = {}
+for k in funcs:
+    w = OUT[k]; r = []
+    if 'CC' in OUTS[k] and w: r.append('CC')
+    for x in ('X', 'Y', 'U'):
+        if x in OUTS[k] and x in w: r.append(x)
+    if ({'A', 'B'} & OUTS[k]) and ({'A', 'B'} & w): r.append('D')
+    order = {'CC': 0, 'D': 1, 'X': 2, 'Y': 3, 'U': 4}; r.sort(key=lambda x: order[x]); RET[k] = r[:2]   # at most two registers (composite return storage)
 with open(sys.argv[3], 'w', newline='') as f:
-    wr = csv.writer(f); wr.writerow(['entry', 'regs'])
+    wr = csv.writer(f); wr.writerow(['entry', 'regs', 'ret'])
     for k, e in funcs.items():
         p = sorted(IN[k] & {'A', 'B', 'X', 'Y', 'U'}); regs_ = ''.join(sorted({'D' if r in 'AB' else r for r in p}))
-        if regs_: wr.writerow([e, regs_])
+        if regs_ or RET[k]: wr.writerow([e, regs_, '+'.join(RET[k])])
 print('functions', len(funcs), 'with register inputs', sum(1 for k in funcs if IN[k] & {'A', 'B', 'X', 'Y', 'U'}))
