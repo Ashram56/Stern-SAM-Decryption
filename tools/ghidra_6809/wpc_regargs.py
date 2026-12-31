@@ -113,6 +113,39 @@ for key in funcs:
         if m in ('rts', 'rti', 'jmp', 'bra', 'lbra') or (m == 'puls' and 'pc' in str(d)): break
         a += size
         if a >= 0xffff or a < 0x4000: break
+def passthrough(bank, a, regs):
+    """registers of `regs` not written between `a` and the next rts (linear, 10 instructions): the caller's output goes through this call"""
+    w = set(); n = 0
+    while n < 10:
+        d = decode(bank, a)
+        if d is None: return set()
+        size, m, rd, wr, tgt, sread, pushed = d; n += 1
+        if m == 'rts': return set(regs) - w
+        if m in ('bra', 'lbra', 'jmp'): return set(regs) - w if tgt is not None else set()
+        if m in CONDB or m in ('bsr', 'jsr', 'lbsr', 'rti', 'puls', 'pulu'): return set()
+        w |= wr
+        if m.startswith(CCW): w.add('CC')
+        a += size
+    return set()
+for _ in range(4):   # tail wrappers: F ends with `bsr G ; rts` or `jmp G`: what F's callers read after F is also read after G
+    ch = False
+    for key in funcs:
+        bank, a0 = key; a = a0
+        for _i in range(3000):
+            d = decode(bank, a)
+            if d is None: break
+            size, m, rd, wr, tgt, sread, pushed = d
+            if m in ('jsr', 'bsr', 'lbsr', 'jmp', 'bra', 'lbra') and tgt is not None and OUTS[key]:
+                ck = (0x3f if tgt >= 0x8000 else bank, tgt)
+                if ck in funcs and ck != key:
+                    nxt = a + size + (INL.get(tgt, 0) if tgt >= 0x8000 else 0)
+                    pt = OUTS[key] if m in ('jmp', 'bra', 'lbra') else passthrough(bank, nxt, OUTS[key])
+                    new = (pt & {'A', 'B', 'D', 'X', 'Y', 'U', 'CC'}) - OUTS[ck]
+                    if new: OUTS[ck] |= new; ch = True
+            if m in ('rts', 'rti', 'jmp', 'bra', 'lbra') or (m == 'puls' and 'pc' in str(d)): break
+            a += size
+            if a >= 0xffff or a < 0x4000: break
+    if not ch: break
 RET = {}
 for k in funcs:
     w = OUT[k]; r = []
