@@ -15,7 +15,7 @@ G=$1; R=$2; W=$3; L=${4:--}; S=$(cd "$(dirname "$0")" && pwd); mkdir -p "$W/proj
 python3 "$S/wpc_analyze.py" "$R" "$W/analysis" | tee "$W/analysis.log"
 if [ -f "$S/os_signatures/wpc95_os.json" ]; then
   python3 "$S/wpc_os_sig.py" match "$R" "$S/os_signatures/wpc95_os.json" "$W/analysis/os_labels.csv" | tee -a "$W/analysis.log"
-  if [ "$L" = "-" ]; then L="$W/analysis/os_labels.csv"; else { cat "$L"; tail -n +2 "$W/analysis/os_labels.csv"; } > "$W/analysis/labels_merged.csv"; L="$W/analysis/labels_merged.csv"; fi
+  if [ "$L" = "-" ]; then L="$W/analysis/os_labels.csv"; else { head -1 "$L"; tail -n +2 "$W/analysis/os_labels.csv"; tail -n +2 "$L"; } > "$W/analysis/labels_merged.csv"; L="$W/analysis/labels_merged.csv"; fi
 fi
 [ -n "$5" ] && [ -f "$5" ] && cat "$5" >> "$W/analysis/seeds.csv"
 printf '\0' > "$W/dummy.bin"

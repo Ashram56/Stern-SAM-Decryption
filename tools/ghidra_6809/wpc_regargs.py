@@ -32,18 +32,25 @@ def decode(bank, a):
         if m in ('puls', 'pulu'): wr = set()
         if i.operands and i.operands[0].type == capstone.m680x.M680X_OP_RELATIVE: tgt = i.operands[0].rel.address
         elif i.operands and i.operands[0].type == capstone.m680x.M680X_OP_EXTENDED: tgt = i.operands[0].ext.address
-        res = (i.size, m, rd, wr, tgt); break
+        sread = None
+        if m.startswith(('ld', 'cmp', 'add', 'sub', 'and', 'or', 'eor', 'bit')) and len(i.operands) > 1 and i.operands[1].type == capstone.m680x.M680X_OP_INDEXED and i.reg_name(i.operands[1].idx.base_reg) == 's': sread = i.operands[1].idx.offset
+        pushed = None
+        if m == 'pshs': pushed = [x.strip().upper() for x in i.op_str.split(',') if x.strip().upper() in ('A', 'B')]  # stack order from the lowest address: A then B
+        res = (i.size, m, rd, wr, tgt, sread, pushed); break
     insn[k] = res; return res
 IN = {k: set() for k in funcs}; OUT = {k: set() for k in funcs}
 def analyse(key):
-    bank, a0 = key; seen = {}; work = [(a0, frozenset())]; inp = set(); wr_any = set(); n = 0
+    bank, a0 = key; seen = {}; work = [(a0, frozenset())]; inp = set(); wr_any = set(); n = 0; pend = []
     while work and n < 4000:
         a, w = work.pop(); n += 1
         if a in seen and seen[a] <= w: continue
         seen[a] = w if a not in seen else (seen[a] & w)
         d = decode(bank, a)
         if d is None: continue
-        size, m, rd, wr, tgt = d
+        size, m, rd, wr, tgt, sread, pushed = d
+        if pushed and a == a0: pend = pushed
+        elif m in ('pshs', 'leas'): pend = []   # the stack moved: offsets no longer name the arguments
+        if sread is not None and sread < len(pend) and a0 != 0 and sread >= 0 and pend[sread] in 'AB': inp.add(pend[sread])   # A/B pushed at entry (pshs a,b) and read back from the stack (`lda ,s`): a register argument (AFM 3f:bd9a)
         inp |= rd - w
         if m in ('bsr', 'jsr', 'lbsr') and tgt is not None:
             ck = (bank if tgt < 0x8000 else 0x3f, tgt)

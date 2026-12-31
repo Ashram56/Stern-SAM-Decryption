@@ -59,3 +59,7 @@ Aucune lecture manuelle (désassemblage, listing de repli, décodage à la main)
 
 Symptom: dozens of generic functions (`FUN_*`, `gap_*`, `caseD_*`) ending in "Bad instruction" with zero callers. Cause: seeds from "direct jsr target not a function" and pointer-table strides pointed into data (AFM 39:450e/451e = a table compared by `cmpy #450e`; 25:43be = graphics seeded by a stride table). A bookmark-based automatic prune dropped real functions (35:4cb6, call_86fd): do not use it.
 Fix: `wpc_bad_flow_report.py DECOMP.c OUT.txt` lists generic functions that end in Bad instruction and have no caller; review, then give the Ghidra addresses (one per line) to `WPC_DROP_FUNCS=file` (`WpcSeeds.dropListedFunctions`). AFM: 87 dropped, 4 914 functions, 0 failed, 1 residual tail (39:5a75, real function). `wpc_coverage.py` now classes a gap of one repeated byte (>= 16 bytes, AFM bank 0x18 = 16 383 x 0x39) as padding, not code.
+
+## Eleventh fix: stack-saved register arguments and label merge order (AFM 1.13b, 2026-12-31)
+
+(1) `wpc_regargs.py` ignored `pshs a,b` then `lda ,s` (the argument is saved at entry and read back from the stack after A was reused: AFM 3f:bd9a), so callers lost the argument (`FUN_bd9a();`). It now counts a register pushed at the function entry and read back by `,s` / `1,s` (no push or leas in between) as an input: `FUN_bd9a(CONCAT11(...))`. (2) `run_wpc_ghidra.sh` merged the owner's label file BEFORE the OS-signature labels, so the signature name won (3f:8642 stayed `lamp_group_start`); the owner's file now comes last and wins.
