@@ -65,7 +65,11 @@ public class WpcExport extends GhidraScript {
           } catch (Exception e) { println("retry failed " + f.getEntryPoint() + ": " + e); }
         }
         w.println("// ==== " + f.getEntryPoint() + " " + f.getName());
-        if (ok) { w.print(retried); w.println(r.getDecompiledFunction().getC()); } else {
+        if (ok) { w.print(retried); String cs = r.getDecompiledFunction().getC(); w.println(cs);
+          // the decompiler drops some pre-comments (merged statements, duplicated tails): list every inline-argument site of the body when the C shows fewer `args` comments than the listing has
+          { StringBuilder sl = new StringBuilder(); int nl = 0, nc = 0; for (int ix = cs.indexOf("/* args "); ix >= 0; ix = cs.indexOf("/* args ", ix + 1)) nc++;
+            for (Instruction ins : l.getInstructions(f.getBody(), true)) { String pc = l.getComment(CodeUnit.PRE_COMMENT, ins.getAddress()); if (pc != null && pc.startsWith("args")) { nl++; ghidra.program.model.symbol.Reference[] rf = ins.getReferencesFrom(); String tg = "?"; for (ghidra.program.model.symbol.Reference rr : rf) if (rr.getReferenceType().isCall() || rr.getReferenceType().isJump()) { tg = rr.getToAddress().toString(); break; } sl.append(" ").append(ins.getAddress()).append("->").append(tg).append(":").append(pc.substring(4).trim().replace(" ", "")).append(";"); } }
+            if (nl > 0) w.println("/* inline sites in this function (site->target:bytes), the C above shows " + nc + " of " + nl + ":" + sl + " */"); } } else {
           w.println("/* decompile failed: " + (r == null ? "null" : String.valueOf(r.getErrorMessage()).replace("*/", "* /").replace("\n", " ")) + " (disassembly fallback below) */");
           for (Instruction ins : l.getInstructions(f.getBody(), true)) w.println("// " + ins.getAddress() + "  " + ins.toString());
           w.println(); bad++; }
