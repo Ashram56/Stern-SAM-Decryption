@@ -54,3 +54,8 @@ Aucune lecture manuelle (désassemblage, listing de repli, décodage à la main)
 ## Ninth fix: far-jump wrapper shown as "script_call" (AFM 3f:8a3f)
 
 `3f:8a3f` is a far JUMP wrapper (inline `hi lo bank`, no return), but `WpcSetup.java` labelled every no-return wrapper "script_call: bytecode follows" and the decompile showed a bare `far_jump();` with no target. AFM `35:5243` (switch 36) thus looked like a script start; the bytes are `bd 8a 3f 6e 60 3d` = jump to `3d:6e60` (trough/ball-device manager). 66 sites in the game banks. Fix: `WpcSetup.java` now writes the 3 bytes after each such site as a PRE comment (`jump_args hh ll bb`), so the C keeps the target. Check before assuming a bytecode interpreter: look at the bytes after the call.
+
+## Tenth fix: data decoded as code (WPC_DROP_FUNCS), uniform padding in coverage (AFM 1.13b, 2026-12-31)
+
+Symptom: dozens of generic functions (`FUN_*`, `gap_*`, `caseD_*`) ending in "Bad instruction" with zero callers. Cause: seeds from "direct jsr target not a function" and pointer-table strides pointed into data (AFM 39:450e/451e = a table compared by `cmpy #450e`; 25:43be = graphics seeded by a stride table). A bookmark-based automatic prune dropped real functions (35:4cb6, call_86fd): do not use it.
+Fix: `wpc_bad_flow_report.py DECOMP.c OUT.txt` lists generic functions that end in Bad instruction and have no caller; review, then give the Ghidra addresses (one per line) to `WPC_DROP_FUNCS=file` (`WpcSeeds.dropListedFunctions`). AFM: 87 dropped, 4 914 functions, 0 failed, 1 residual tail (39:5a75, real function). `wpc_coverage.py` now classes a gap of one repeated byte (>= 16 bytes, AFM bank 0x18 = 16 383 x 0x39) as padding, not code.
