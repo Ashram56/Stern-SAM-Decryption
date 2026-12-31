@@ -71,6 +71,19 @@ public class WpcSeeds extends GhidraScript {
     }
     println("flow overrides applied: " + n);
   }
+  // Functions known to be data decoded as code (env WPC_DROP_FUNCS = file, one Ghidra address a line, e.g. `BANK25::43be` or `8081`; `#` comments): removed with their
+  // listing so the bytes are reported as data in the coverage report. The list is made by wpc_bad_flow_report.py from a first export: generic functions (call_*, gap_*,
+  // tbl_*, FUN_*, caseD_*) that end in "Bad instruction" and that no other function calls (AFM 1.13b: 42 of them, none called; a data table whose address was taken by
+  // `cmpy #addr` or a pointer-table seed). A bookmark test inside Ghidra was tried and dropped real functions (35:4cb6), so the decision stays with the report.
+  void dropListedFunctions() throws Exception {
+    int n = 0; String df = System.getenv("WPC_DROP_FUNCS");
+    if (df != null && Files.exists(Paths.get(df))) for (String ln : Files.readAllLines(Paths.get(df))) {
+      ln = ln.trim(); if (ln.isEmpty() || ln.startsWith("#")) continue;
+      Address ad = currentProgram.getAddressFactory().getAddress(ln); Function f = ad == null ? null : getFunctionAt(ad);
+      if (f != null) { AddressSet bs = new AddressSet(f.getBody()); removeFunction(f); clearListing(bs); n++; }
+    }
+    println("functions dropped (WPC_DROP_FUNCS): " + n);
+  }
   // Functions whose entry is in uninitialized memory (RAM / ASIC window) are no code: they come from the switch tables Ghidra invents
   // (caseD_*) or from garbage decoded as code. Dropped before the export (MM 1.09c: 44 of them, all `halt_baddata`).
   void dropBogusFunctions() {
@@ -157,5 +170,6 @@ public class WpcSeeds extends GhidraScript {
     println("table seeds: candidates " + cand.size() + ", functions added " + total + ", rejected " + rejected + ", in already-decoded territory (counted per round) " + skipped + ", rounds " + (rounds + 1));
     applyFlowOverrides();   // again: code decoded by the tiers above
     dropBogusFunctions();
+    dropListedFunctions();
   }
 }
