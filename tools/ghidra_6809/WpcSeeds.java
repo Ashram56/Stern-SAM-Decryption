@@ -79,8 +79,21 @@ public class WpcSeeds extends GhidraScript {
     int n = 0; String df = System.getenv("WPC_DROP_FUNCS");
     if (df != null && Files.exists(Paths.get(df))) for (String ln : Files.readAllLines(Paths.get(df))) {
       ln = ln.trim(); if (ln.isEmpty() || ln.startsWith("#")) continue;
+      String[] pr = ln.split("\\s+"); ln = pr[0]; Address upto = pr.length > 1 ? currentProgram.getAddressFactory().getAddress(pr[1]) : null;
       Address ad = currentProgram.getAddressFactory().getAddress(ln); Function f = ad == null ? null : getFunctionAt(ad);
-      if (f != null) { AddressSet bs = new AddressSet(f.getBody()); removeFunction(f); clearListing(bs); n++; }
+      if (f != null) {
+        // the dropped body may run through the code of a real function (data decoded as code that flows into it: AFM 39:5a45 ran through 39:5a75..): clear only up to the first other function entry
+        // inside the body, keep the rest and rebuild those functions so their body follows the code again (before this, 39:5a75 lost its code and ended in a Bad instruction).
+        AddressSet bs = new AddressSet(f.getBody()); Address first = null; List<Function> keep = new ArrayList<>();
+        for (Function g : currentProgram.getFunctionManager().getFunctions(true)) { if (g == f) continue; Address ge = g.getEntryPoint(); if (bs.contains(ge)) { keep.add(g); if (first == null || ge.compareTo(first) < 0) first = ge; } }
+        println("drop " + ln + " body " + bs.getMinAddress() + "-" + bs.getMaxAddress() + " ranges " + bs.getNumAddressRanges() + " other entries inside: " + keep.size());
+        removeFunction(f);
+        if (first != null) bs = bs.subtract(new AddressSet(first, bs.getMaxAddress()));
+        if (upto != null) { bs = bs.subtract(new AddressSet(upto, bs.getMaxAddress())); } // `ENTRY UPTO` in the drop file: the data decoded as code stops at UPTO, the real function starts there
+        clearListing(bs); n++;
+        if (upto != null && getFunctionAt(upto) == null) { disassemble(upto); createFunction(upto, null); }
+        for (Function g : keep) { Address ge = g.getEntryPoint(); removeFunction(g); disassemble(ge); createFunction(ge, null); }
+      }
     }
     println("functions dropped (WPC_DROP_FUNCS): " + n);
   }
