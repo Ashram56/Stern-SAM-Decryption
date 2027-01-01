@@ -138,3 +138,9 @@ Effect on Monster Bash, same seeds: `in_CC` 2,522 -> 1,111, calls to addresses t
 **Control, both games, against the adopted exports.** AFM: 4,420 functions, 0 failures, 596 text sites and 101 text positions identical, 136 effects with no loss (2 gain texts), table edges 173 -> 179. Monster Bash: 5,541 -> 5,141 functions (the pieces went back into their routines: 395 -> 11 at a `jmp` to the next instruction), 0 failures, `in_CC` 1,088 -> 624, removed-block warnings 111 -> 84.
 **Known rest.** AFM 3f:8dd4 (the RAM test at power-up returns through Y) still shows 23 removed blocks, and 3a:416e, 3a:4996 and 39:69b8 copy a part of it.
 **Lesson.** A tool change is announced only after the same before / after comparison on two games: texts, effects, table edges, inline sites outside every function, and the list of functions with "Removing unreachable block". `decomp.c.functions.csv` now has a `ranges` column, so an address cited in a rule can be found inside its routine.
+
+## Twenty-fifth fix: false no-return marks cut the code after a call (Attack From Mars 1.13b + Monster Bash 1.06b, 2027-01-02)
+**Symptom.** `/* WARNING: Subroutine does not return */` in the C, and everything after that call missing from the routine: 94 on AFM, 85 on Monster Bash. Nothing else reports it: no failure, no bad instruction.
+**Cause.** Ghidra's analyzer "Non-Returning Functions - Discovered" marks 3f:8346 (error log: `swi`, then `puls pc`, so it does return) and, on AFM, a thunk to 39:5e26.
+**Fix.** At the start of `run()`, `WpcExport.java` clears the mark of every function and rebuilds the body of its callers. Real ends of task are jumps (`WPC_JMP_TAILS`) and need no mark.
+**Control.** `grep -c "does not return" decomp.c` must give 0 (now 0 on both games); function counts, text sites, table edges and removed-block warnings unchanged on both.

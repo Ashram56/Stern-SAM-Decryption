@@ -29,6 +29,12 @@ public class WpcExport extends GhidraScript {
             ll.clearCodeUnits(st.add(3), st.add(2 + n), false); in = ll.getInstructionAt(st); if (in == null) continue; in.setFallThrough(st.add(3 + n)); ll.setComment(st, CodeUnit.PRE_COMMENT, sb.toString()); fixed++; } catch (Exception ex) { bad++; } }
         println("inline sites re-applied before the export: " + fixed + ", failed " + bad); }
     } catch (Exception ex) { println("inline site re-apply failed: " + ex); }
+    // the "Non-Returning Functions - Discovered" analyzer marks routines that do return (3f:8346: `swi` then `puls pc`, and thunks to small routines), and the decompiler then drops everything after each call: no WPC routine is declared
+    // no-return, the real ends of task are jumps handled by WPC_JMP_TAILS. Clear the mark and rebuild the body of the callers (found on AFM by the decoding thread of that game, same on MB: 85 cut calls)
+    { int cl = 0; java.util.Set<Function> callers = new java.util.HashSet<>();
+      for (Function f : l.getFunctions(true)) if (f.hasNoReturn()) { f.setNoReturn(false); cl++; callers.addAll(f.getCallingFunctions(monitor)); println("no-return cleared: " + f.getEntryPoint()); }
+      for (Function c : callers) { try { ghidra.app.cmd.function.CreateFunctionCmd.fixupFunctionBody(currentProgram, c, monitor); } catch (Exception ex) { println("body not rebuilt: " + c.getEntryPoint() + " " + ex); } }
+      println("no-return marks cleared: " + cl + ", callers rebuilt: " + callers.size()); }
     DecompInterface di = new DecompInterface(); DecompileOptions o = new DecompileOptions(); o.setPRECommentIncluded(true); o.setEOLCommentIncluded(true); di.setOptions(o); di.toggleCCode(true); di.toggleSyntaxTree(false); di.openProgram(currentProgram);
     int n = 0, bad = 0;
     // env WPC_REG_PARAMS = file `entry,regs` made by wpc_regargs.py: declare the registers a function reads before writing (D = A and/or B, X, Y, U) as its parameters BEFORE any decompile,
