@@ -155,8 +155,10 @@ public class WpcSetup extends GhidraScript {
     }
     // seeds: bank(hex|fix),hex address  (e.g. from emulator coverage: first executed address after a jump)
     if (args.length > 3) { int seeded = 0;
+      int rejectedSeeds = 0;
       for (String line : Files.readAllLines(Paths.get(args[3]))) {
         String[] p = line.split(","); if (p.length < 2) continue;
+        if (p[0].trim().equalsIgnoreCase("3f")) p[0] = "fix";     // the fixed bank written as its bank number (AFM seeds 3f,xxxx were silently dropped before)
         if (p[0].equals("cov") && p.length == 3) { try { int v = Integer.parseInt(p[2], 16);
             Address ad = p[1].equals("fix") ? a(v) : bankBase.get(Integer.parseInt(p[1], 16)).getNewAddress(v);
             if (getInstructionAt(ad) == null && getDataAt(ad) == null) { if (disassemble(ad)) seeded++; } } catch (Exception e) { } continue; }
@@ -165,7 +167,8 @@ public class WpcSetup extends GhidraScript {
         try { int v = Integer.parseInt(p[1].trim(), 16);
           Address ad = p[0].equals("fix") ? a(v) : bankBase.get(Integer.parseInt(p[0], 16)).getNewAddress(v);
           if (getFunctionAt(ad) != null) continue; disassemble(ad); if (createFunction(ad, (p.length > 2 && p[2].startsWith("jsr")) ? "jsr_" + ad.toString().replace("BANK", "b").replace("::", "_").toLowerCase() : null) != null) seeded++;
-        } catch (Exception e) { } }
+        } catch (Exception e) { rejectedSeeds++; println("seed rejected: " + line + " (" + e + ")"); } }
+      if (rejectedSeeds > 0) println("seeds rejected: " + rejectedSeeds);
       println("seeded " + seeded); }
     println("inline sites " + sites + ", far-call targets " + targets.size() + ", banks " + bankBase.keySet());
   }
