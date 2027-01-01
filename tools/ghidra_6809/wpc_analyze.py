@@ -92,6 +92,21 @@ def inline_wrappers(R, known=None):
                 if m: n += int(m.group(1))
                 if i.mnemonic in ('rts', 'jmp', 'lbra'): break
         if fin and n > 0: out[t] = (n, cnt[t])
+    # A raw `bd hh ll` byte match can straddle two instructions (AFM 1.13b 2c:5371 `20 bd` `86 00` `a7 62` reads as jsr 8600) and land
+    # in the middle of an instruction of a real wrapper (8600 = second byte of `puls a,x,pc` of 3f:85f4; 860b inside `jsr b4d4` of 3f:8601),
+    # from where the next wrapper's body decodes and passes the test above. Such a target is not an entry: drop it.
+    for t in sorted(out):
+        if t not in out: continue
+        bounds = set(); pos = t; end = t; stop = False
+        while not stop and pos < t + 60:
+            stop = True
+            for i in R.md.disasm(d[base + pos - 0x8000:base + pos - 0x8000 + 60], pos):
+                bounds.add(i.address); end = i.address + i.size
+                if i.mnemonic in ('rts', 'jmp', 'lbra') or (i.mnemonic.startswith('pul') and 'pc' in i.op_str): break
+                if i.mnemonic == 'jsr' and i.size == 3:
+                    g = d[base + i.address - 0x8000 + 1] << 8 | d[base + i.address - 0x8000 + 2]
+                    if g in out or g in known: pos = end + (out[g][0] if g in out else known[g]); end = pos; stop = False; break   # nested inline call: skip its data bytes
+        for u in [u for u in out if t < u < end and u not in bounds and out[u][1] < out[t][1]]: del out[u]
     return out
 
 def bank_local_wrappers(R):
