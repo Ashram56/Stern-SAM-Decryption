@@ -43,14 +43,14 @@ public class WpcExport extends GhidraScript {
           f.setCustomVariableStorage(true); java.util.List<Variable> ps = new java.util.ArrayList<>();
           for (char c : t[1].toCharArray()) { Register rg = currentProgram.getRegister(String.valueOf(c)); if (rg != null) ps.add(new ParameterImpl("in_" + c, new Undefined2DataType(), rg, currentProgram)); }
           f.replaceParameters(ps, Function.FunctionUpdateType.CUSTOM_STORAGE, true, SourceType.USER_DEFINED); set++;
-          // third column `ret` (wpc_regargs.py): output registers read by the callers (CC = carry / zero flags, D, X, Y, U; at most two joined with `+`): declared as the return storage, so a caller's
+          // third column `ret` (wpc_regargs.py): output registers read by the callers (CC = carry / zero flags, D, X, Y, U; at most three joined with `+`): declared as the return storage, so a caller's
           // `bcs` / `ldb` after the call reads the callee's result instead of an undefined register (AFM 3f:913d returns B and X; 3f:b4ca, 3f:879f return the carry)
           if (t.length > 2 && !t[2].isEmpty()) {
             try {
               java.util.List<Varnode> vn = new java.util.ArrayList<>(); int sz = 0;
               for (String rn : t[2].split("\\+")) { Register rg = currentProgram.getRegister(rn); if (rg != null) { vn.add(new Varnode(rg.getAddress(), rg.getMinimumByteSize())); sz += rg.getMinimumByteSize(); } }
               if (!vn.isEmpty()) {
-                DataType dt = sz == 1 ? new Undefined1DataType() : sz == 2 ? new Undefined2DataType() : sz == 3 ? new Undefined3DataType() : new Undefined4DataType();
+                DataType dt = sz == 1 ? new Undefined1DataType() : sz == 2 ? new Undefined2DataType() : sz == 3 ? new Undefined3DataType() : sz == 4 ? new Undefined4DataType() : sz == 5 ? new Undefined5DataType() : sz == 6 ? new Undefined6DataType() : new Undefined7DataType();
                 f.setReturn(dt, new VariableStorage(currentProgram, vn.toArray(new Varnode[0])), SourceType.USER_DEFINED); retSet++;
               }
             } catch (Exception e) { println("return storage failed " + t[0] + " " + t[2] + ": " + e); }

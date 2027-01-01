@@ -20,6 +20,7 @@ def conv(names):
     return out
 funcs = {}
 for r in csv.DictReader(open(sys.argv[2])): funcs[parse(r['entry'])] = r['entry']
+STK = {}   # (bank, addr) -> registers of a pshs / puls (PC included)
 insn = {}   # (bank, addr) -> (len, mnemonic, reads, writes, target, kind)
 def decode(bank, a):
     k = (bank, a)
@@ -36,6 +37,7 @@ def decode(bank, a):
         if m.startswith(('ld', 'cmp', 'add', 'sub', 'and', 'or', 'eor', 'bit')) and len(i.operands) > 1 and i.operands[1].type == capstone.m680x.M680X_OP_INDEXED and i.reg_name(i.operands[1].idx.base_reg) == 's': sread = i.operands[1].idx.offset
         pushed = None
         if m == 'pshs': pushed = [x.strip().upper() for x in i.op_str.split(',') if x.strip().upper() in ('A', 'B')]  # stack order from the lowest address: A then B
+        if m in ('pshs', 'puls'): STK[k] = {x.strip().upper() for x in i.op_str.split(',')}
         res = (i.size, m, rd, wr, tgt, sread, pushed); break
     insn[k] = res; return res
 def far_target(bank, a, size):
@@ -46,9 +48,11 @@ def far_target(bank, a, size):
     if ad >= 0x8000: return (0x3f, ad)
     return (bk, ad)
 FAR = 0x8a05
-IN = {k: set() for k in funcs}; OUT = {k: set() for k in funcs}
+IN = {k: set() for k in funcs}; OUT = {k: set() for k in funcs}; RUNS = set()
 def analyse(key):
     bank, a0 = key; seen = {}; work = [(a0, frozenset())]; inp = set(); wr_any = set(); n = 0; pend = []
+    d0 = decode(bank, a0); saved = STK.get(key, set()) & {'A', 'B', 'X', 'Y', 'U'} if d0 and d0[1] == 'pshs' else set(); kept = set(saved)   # registers saved by the first instruction and restored at EVERY exit: not outputs (Monster Bash 3f:9f1e, 9370)
+    def exit_(w, pulled=()): kept.intersection_update({x[1:] for x in w if x[0] == '~'} | set(pulled))
     while work and n < 4000:
         a, w = work.pop(); n += 1
         if a in seen and seen[a] <= w: continue
@@ -71,13 +75,18 @@ def analyse(key):
             if ck in funcs: inp |= IN[ck] - w; w2 = w | OUT[ck]
             else: w2 = w
             wr_any |= OUT.get(ck, set()); work.append((a + size, frozenset(w2))); continue
-        w2 = frozenset(set(w) | wr); wr_any |= wr
-        if m in ('rts', 'rti') or (m == 'puls' and 'pc' in str(d)) : continue
+        w2 = frozenset((set(w) | wr) - {'~' + x for x in wr}); wr_any |= wr
+        if m == 'puls':
+            if 'PC' in STK.get((bank, a), ()): exit_(w, STK[bank, a]); continue
+            w2 = frozenset(set(w2) | {'~' + x for x in STK.get((bank, a), ()) if x in saved})
+        if m in ('rts', 'jmp') or (m in ('bra', 'lbra') and tgt is not None and (bank if tgt < 0x8000 else 0x3f, tgt) in funcs and (bank if tgt < 0x8000 else 0x3f, tgt) != key): exit_(w)
+        if m in ('rts', 'rti') or (m == 'puls' and 'PC' in STK.get((bank, a), ())) : continue
         if m in ('bra', 'lbra', 'jmp') and tgt is not None: work.append((tgt, w2)); continue
         if m in ('jmp', 'puls', 'pulu', 'rts', 'rti') : continue
         if tgt is not None and m.startswith(('b', 'lb')): work.append((tgt, w2))
         work.append((a + size, w2))
-    return inp, wr_any
+    RUNS.add(key)
+    return inp, wr_any - kept
 for _ in range(6):
     changed = False
     for k in funcs:
@@ -127,7 +136,7 @@ for key in funcs:
             if ck in funcs:
                 nxt = a + size + INL.get(tgt, 0) if tgt >= 0x8000 else a + size
                 OUTS[ck] |= after_call(bank, nxt)
-        if m in ('rts', 'rti', 'jmp', 'bra', 'lbra') or (m == 'puls' and 'pc' in str(d)): break
+        if m in ('rts', 'rti', 'jmp', 'bra', 'lbra') or (m == 'puls' and 'PC' in STK.get((bank, a), ())): break
         a += size
         if a >= 0xffff or a < 0x4000: break
 def passthrough(bank, a, regs):
@@ -138,8 +147,10 @@ def passthrough(bank, a, regs):
         if d is None: return set()
         size, m, rd, wr, tgt, sread, pushed = d; n += 1
         if m == 'rts': return set(regs) - w
+        if m == 'puls' and 'PC' in STK.get((bank, a), ()): return set(regs) - w - STK[bank, a]   # `jsr G ; puls a,b,x,pc`: the flags (and the registers not pulled) are G's (Monster Bash 3f:85a9)
+        if m == 'puls': w |= STK.get((bank, a), set()); a += size; continue
         if m in ('bra', 'lbra', 'jmp'): return set(regs) - w if tgt is not None else set()
-        if m in CONDB or m in ('bsr', 'jsr', 'lbsr', 'rti', 'puls', 'pulu'): return set()
+        if m in CONDB or m in ('bsr', 'jsr', 'lbsr', 'rti', 'pulu'): return set()
         w |= wr
         if m.startswith(CCW): w.add('CC')
         a += size
@@ -159,18 +170,18 @@ for _ in range(4):   # tail wrappers: F ends with `bsr G ; rts` or `jmp G`: what
                     pt = OUTS[key] if m in ('jmp', 'bra', 'lbra') else passthrough(bank, nxt, OUTS[key])
                     new = (pt & {'A', 'B', 'D', 'X', 'Y', 'U', 'CC'}) - OUTS[ck]
                     if new: OUTS[ck] |= new; ch = True
-            if m in ('rts', 'rti', 'jmp', 'bra', 'lbra') or (m == 'puls' and 'pc' in str(d)): break
+            if m in ('rts', 'rti', 'jmp', 'bra', 'lbra') or (m == 'puls' and 'PC' in STK.get((bank, a), ())): break
             a += size
             if a >= 0xffff or a < 0x4000: break
     if not ch: break
 RET = {}
 for k in funcs:
     w = OUT[k]; r = []
-    if 'CC' in OUTS[k] and w: r.append('CC')
+    if 'CC' in OUTS[k]: r.append('CC')
     for x in ('X', 'Y', 'U'):
         if x in OUTS[k] and x in w: r.append(x)
     if ({'A', 'B'} & OUTS[k]) and ({'A', 'B'} & w): r.append('D')
-    order = {'CC': 0, 'D': 1, 'X': 2, 'Y': 3, 'U': 4}; r.sort(key=lambda x: order[x]); RET[k] = r[:2]   # at most two registers (composite return storage)
+    order = {'CC': 0, 'D': 1, 'X': 2, 'Y': 3, 'U': 4}; r.sort(key=lambda x: order[x]); RET[k] = r[:3]   # at most three registers (composite return storage)
 with open(sys.argv[3], 'w', newline='') as f:
     wr = csv.writer(f); wr.writerow(['entry', 'regs', 'ret'])
     for k, e in funcs.items():
