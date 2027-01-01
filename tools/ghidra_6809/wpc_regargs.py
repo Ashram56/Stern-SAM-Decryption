@@ -19,8 +19,15 @@ def conv(names):
     for n in names: out |= R.get(n, set())
     return out
 funcs = {}
-for r in csv.DictReader(open(sys.argv[2])): funcs[parse(r['entry'])] = r['entry']
+SLEEP = set()   # the OS task sleep: it stores A, B, X, Y, U in the task record and the scheduler loads them back on wake-up (AFM 3f:8446 `leau 15,u ; pshu a,b,x,y`, U at -2): every register is kept, which its own body (it ends in the scheduler) cannot show
+for r in csv.DictReader(open(sys.argv[2])):
+    funcs[parse(r['entry'])] = r['entry']
+    if r.get('name', '').startswith('task_sleep'): SLEEP.add(parse(r['entry']))
 STK = {}   # (bank, addr) -> registers of a pshs / puls (PC included)
+SST = {}   # (bank, addr) -> (offset, size) of a write into the stack frame (`stb 3,s`, `inc ,s`)
+SDEL = {}  # (bank, addr) -> bytes the instruction adds below the stack pointer (pshs, leas)
+WR2 = ('std', 'stx', 'sty', 'stu'); WR1 = ('sta', 'stb', 'inc', 'dec', 'clr', 'com', 'neg', 'asl', 'lsl', 'asr', 'lsr', 'rol', 'ror')
+SZ = {'CC': 1, 'A': 1, 'B': 1, 'D': 2, 'DP': 1, 'X': 2, 'Y': 2, 'U': 2, 'PC': 2}
 insn = {}   # (bank, addr) -> (len, mnemonic, reads, writes, target, kind)
 def decode(bank, a):
     k = (bank, a)
@@ -36,6 +43,10 @@ def decode(bank, a):
         sread = None
         if m.startswith(('ld', 'cmp', 'add', 'sub', 'and', 'or', 'eor', 'bit')) and len(i.operands) > 1 and i.operands[1].type == capstone.m680x.M680X_OP_INDEXED and i.reg_name(i.operands[1].idx.base_reg) == 's': sread = i.operands[1].idx.offset
         pushed = None
+        if m in WR1 + WR2 + ('leas',) and i.operands and i.operands[-1].type == capstone.m680x.M680X_OP_INDEXED and i.reg_name(i.operands[-1].idx.base_reg) == 's' and not i.operands[-1].idx.offset_reg and not i.operands[-1].idx.flags & 1:
+            if m == 'leas': SDEL[k] = -i.operands[-1].idx.offset
+            elif not i.operands[-1].idx.inc_dec: SST[k] = (i.operands[-1].idx.offset, 2 if m in WR2 else 1)
+        if m in ('pshs', 'puls'): SDEL[k] = (1 if m == 'pshs' else -1) * sum(SZ.get(x.strip().upper(), 0) for x in i.op_str.split(','))
         if m == 'pshs': pushed = [x.strip().upper() for x in i.op_str.split(',') if x.strip().upper() in ('A', 'B')]  # stack order from the lowest address: A then B
         if m in ('pshs', 'puls'): STK[k] = {x.strip().upper() for x in i.op_str.split(',')}
         res = (i.size, m, rd, wr, tgt, sread, pushed); break
@@ -48,10 +59,25 @@ def far_target(bank, a, size):
     if ad >= 0x8000: return (0x3f, ad)
     return (bk, ad)
 FAR = 0x8a05
+INL = {}; FARJ = set()   # wrapper -> inline bytes; FARJ = far-jump wrappers (`jump3`: inline hi lo bank, no return)
+if len(sys.argv) > 4:
+    for r in csv.DictReader(open(sys.argv[4])):
+        try: INL[int(r['target'], 16)] = int(r['inline_bytes'])
+        except Exception:
+            if str(r.get('inline_bytes', '')).startswith('jump3'): FARJ.add(int(r['target'], 16))
+ALL = {'A', 'B', 'X', 'Y', 'U'}
 IN = {k: set() for k in funcs}; OUT = {k: set() for k in funcs}; RUNS = set()
+NEW = set()   # call targets that the list does not hold as functions (second entry inside a routine, AFM 3f:ad2e inside ad2b): analysed and written too, else their registers are unknown to every caller
+def want(k):
+    if k is not None and k not in funcs and k[1] >= 0x4000 and k[0] * 0x4000 < L and decode(*k) is not None: NEW.add(k)
+    return k
+def name(k): return '%04x' % k[1] if k[1] >= 0x8000 else 'BANK%02X::%04x' % k
 def analyse(key):
     bank, a0 = key; seen = {}; work = [(a0, frozenset())]; inp = set(); wr_any = set(); n = 0; pend = []
     d0 = decode(bank, a0); saved = STK.get(key, set()) & {'A', 'B', 'X', 'Y', 'U'} if d0 and d0[1] == 'pshs' else set(); kept = set(saved)   # registers saved by the first instruction and restored at EVERY exit: not outputs (Monster Bash 3f:9f1e, 9370)
+    slots = {}; n0 = 0; depth = {}   # saved register -> its bytes in the frame, counted from the stack pointer after the first `pshs`
+    for x in ('CC', 'A', 'B', 'DP', 'X', 'Y', 'U', 'PC'):
+        if saved and x in STK[key]: slots.update({n0 + q: x for q in range(SZ[x])}); n0 += SZ[x]
     def exit_(w, pulled=()): kept.intersection_update({x[1:] for x in w if x[0] == '~'} | set(pulled))
     while work and n < 4000:
         a, w = work.pop(); n += 1
@@ -60,44 +86,56 @@ def analyse(key):
         d = decode(bank, a)
         if d is None: continue
         size, m, rd, wr, tgt, sread, pushed = d
+        if saved:   # a result written into the saved copy of a register (`stb 3,s` ... `puls a,b,x,pc`): that register is an output (Monster Bash 39:6e61 returns B so)
+            dp = depth.get(a, 0) + (SDEL.get((bank, a), 0) if a != a0 else 0)
+            for t in ((a + size + (INL.get(tgt, 0) if m == 'jsr' and tgt is not None else 0) + (3 if m == 'jsr' and tgt == FAR else 0)), tgt if m.startswith(('b', 'lb', 'jmp')) and m not in ('bsr', 'bita', 'bitb') else None):
+                if t is not None: depth.setdefault(t, dp)
+            if (bank, a) in SST:
+                for q in range(SST[bank, a][1]):
+                    x = slots.get(SST[bank, a][0] + q - depth.get(a, 0))
+                    if x in kept: kept.discard(x); wr_any.add(x)
         if pushed and a == a0: pend = pushed
         elif m in ('pshs', 'leas'): pend = []   # the stack moved: offsets no longer name the arguments
         if sread is not None and sread < len(pend) and a0 != 0 and sread >= 0 and pend[sread] in 'AB': inp.add(pend[sread])   # A/B pushed at entry (pshs a,b) and read back from the stack (`lda ,s`): a register argument (AFM 3f:bd9a)
         inp |= rd - w
         if m == 'jsr' and tgt == FAR and far_target(bank, a, size) is not None:   # far call: the callee's inputs / outputs are the caller's (per target, not the generic wrapper's)
-            fk = far_target(bank, a, size)
-            if fk in funcs: inp |= IN[fk] - w; w2 = w | OUT[fk]; wr_any |= OUT.get(fk, set())
-            else: w2 = w
+            fk = want(far_target(bank, a, size))
+            cw = OUT[fk] if fk in funcs else ALL
+            if fk in funcs: inp |= IN[fk] - w
+            wr_any |= cw; w2 = (w | cw) - {'~' + x for x in cw}
             work.append((a + size + 3, frozenset(w2))); continue
-        if m in ('bsr', 'jsr', 'lbsr') and tgt is not None:
-            ck = (bank if tgt < 0x8000 else 0x3f, tgt)
-            if tgt >= 0x8000: ck = (0x3f, tgt)
-            if ck in funcs: inp |= IN[ck] - w; w2 = w | OUT[ck]
-            else: w2 = w
-            wr_any |= OUT.get(ck, set()); work.append((a + size, frozenset(w2))); continue
+        if m == 'jsr' and tgt in FARJ:   # far jump wrapper: a tail call
+            fk = far_target(bank, a, size)
+            if fk in funcs: inp |= IN[fk] - w; wr_any |= OUT[fk]
+            else: wr_any |= ALL
+            exit_({x for x in w if x[0] == '~' and x[1:] not in OUT.get(fk, ALL)}); continue
+        if m in ('bsr', 'jsr', 'lbsr'):   # a call whose target is unknown (indirect, or not a function) may write everything
+            ck = want(None if tgt is None else (bank if tgt < 0x8000 else 0x3f, tgt))
+            if ck in funcs: inp |= IN[ck] - w; cw = OUT[ck]
+            else: cw = ALL; inp |= rd - w
+            wr_any |= cw; work.append((a + size + (INL.get(tgt, 0) if tgt is not None and tgt >= 0x8000 else 0), frozenset((w | cw) - {'~' + x for x in cw}))); continue
         w2 = frozenset((set(w) | wr) - {'~' + x for x in wr}); wr_any |= wr
         if m == 'puls':
             if 'PC' in STK.get((bank, a), ()): exit_(w, STK[bank, a]); continue
             w2 = frozenset(set(w2) | {'~' + x for x in STK.get((bank, a), ()) if x in saved})
-        if m in ('rts', 'jmp') or (m in ('bra', 'lbra') and tgt is not None and (bank if tgt < 0x8000 else 0x3f, tgt) in funcs and (bank if tgt < 0x8000 else 0x3f, tgt) != key): exit_(w)
+        if m == 'rts': exit_(w)   # (jmp / bra to another function: followed below, its exits count as exits of this one)
         if m in ('rts', 'rti') or (m == 'puls' and 'PC' in STK.get((bank, a), ())) : continue
         if m in ('bra', 'lbra', 'jmp') and tgt is not None: work.append((tgt, w2)); continue
-        if m in ('jmp', 'puls', 'pulu', 'rts', 'rti') : continue
+        if m == 'jmp': wr_any |= ALL; kept.clear(); continue   # computed jump
+        if m in ('rts', 'rti') : continue
         if tgt is not None and m.startswith(('b', 'lb')): work.append((tgt, w2))
         work.append((a + size, w2))
+    if n >= 4000: kept.clear()
     RUNS.add(key)
     return inp, wr_any - kept
-for _ in range(6):
+for _ in range(20):
     changed = False
+    for k in NEW - set(funcs): funcs[k] = name(k); IN[k] = set(); OUT[k] = set(); changed = True
     for k in funcs:
+        if k in SLEEP: continue
         i, w = analyse(k)
         if i != IN[k] or w != OUT[k]: IN[k], OUT[k] = i, w; changed = True
-    if not changed: break
-INL = {}
-if len(sys.argv) > 4:
-    for r in csv.DictReader(open(sys.argv[4])):
-        try: INL[int(r['target'], 16)] = int(r['inline_bytes'])
-        except Exception: pass
+    if not changed and not NEW - set(funcs): break
 CONDB = {'bcc', 'bcs', 'beq', 'bne', 'bmi', 'bpl', 'bhi', 'bls', 'bge', 'blt', 'bgt', 'ble', 'bvc', 'bvs', 'lbcc', 'lbcs', 'lbeq', 'lbne', 'lbmi', 'lbpl', 'lbhi', 'lbls', 'lbge', 'lblt', 'lbgt', 'lble', 'lbvc', 'lbvs'}
 CCW = ('add', 'sub', 'cmp', 'ld', 'tst', 'and', 'or', 'eor', 'inc', 'dec', 'neg', 'com', 'clr', 'lsl', 'lsr', 'asl', 'asr', 'rol', 'ror', 'mul', 'adc', 'sbc', 'bit', 'sex', 'abx', 'daa', 'andcc', 'orcc', 'st')
 OUTS = {k: set() for k in funcs}   # registers read by some caller right after the call
@@ -180,11 +218,13 @@ for k in funcs:
     if 'CC' in OUTS[k]: r.append('CC')
     for x in ('X', 'Y', 'U'):
         if x in OUTS[k] and x in w: r.append(x)
-    if ({'A', 'B'} & OUTS[k]) and ({'A', 'B'} & w): r.append('D')
-    order = {'CC': 0, 'D': 1, 'X': 2, 'Y': 3, 'U': 4}; r.sort(key=lambda x: order[x]); RET[k] = r[:3]   # at most three registers (composite return storage)
+    ab = {'A', 'B'} & OUTS[k] & w
+    if ab or len({'A', 'B'} & w) == 1: r.append('D')   # only one half written: D is returned whole, the kept half goes through as input -> output (a convention that keeps half of D makes the decompiler fold constants, AFM 37:4608)
+    order = {'CC': 0, 'D': 1, 'A': 1, 'B': 1, 'X': 2, 'Y': 3, 'U': 4}; r.sort(key=lambda x: order[x]); RET[k] = r[:3]   # at most three registers (composite return storage)
 with open(sys.argv[3], 'w', newline='') as f:
-    wr = csv.writer(f); wr.writerow(['entry', 'regs', 'ret'])
+    wr = csv.writer(f); wr.writerow(['entry', 'regs', 'ret', 'keep'])
     for k, e in funcs.items():
-        p = sorted(IN[k] & {'A', 'B', 'X', 'Y', 'U'}); regs_ = ''.join(sorted({'D' if r in 'AB' else r for r in p}))
-        if regs_ or RET[k]: wr.writerow([e, regs_, '+'.join(RET[k])])
+        half = len({'A', 'B'} & OUT[k]) == 1; p = sorted((IN[k] | ({'A'} if half else set())) & {'A', 'B', 'X', 'Y', 'U'}); regs_ = ''.join(sorted({'D' if r in 'AB' else r for r in p}))
+        keep = ('' if {'A', 'B'} & OUT[k] else 'D') + ''.join(x for x in 'XYU' if x not in OUT[k])   # registers the callee leaves as they were (never written, or saved and restored at every exit)
+        wr.writerow([e, regs_, '+'.join(RET[k]), keep])
 print('functions', len(funcs), 'with register inputs', sum(1 for k in funcs if IN[k] & {'A', 'B', 'X', 'Y', 'U'}))

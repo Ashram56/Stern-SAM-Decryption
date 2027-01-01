@@ -34,17 +34,20 @@ public class WpcExport extends GhidraScript {
     // so every call site passes them (`lda #0x55 ; jsr c133` -> call_c133(0x55..) instead of call_c133(); AFM 1.13b 3f:bd9a)
     String rp = System.getenv("WPC_REG_PARAMS");
     if (rp != null && new File(rp).exists()) {
-      int set = 0, retSet = 0;
+      int set = 0, retSet = 0, kept = 0;
       for (String line : Files.readAllLines(Paths.get(rp))) {
-        String[] t = line.split(","); if (t.length < 2 || t[0].equals("entry")) continue;
+        String[] t = line.split(","); if (t.length < 2 || t[0].equals("entry")) continue; String keep = t.length > 3 ? t[3] : null;
         Function f = null; for (Function g : l.getFunctions(true)) { if (g.getEntryPoint().toString().equals(t[0])) { f = g; break; } }
         if (f == null) continue;
         try {
+          // fourth column `keep`: registers the callee gives back unchanged -> calling convention `keep_<regs>` (6809.cspec, made by spec/keep_models.py), so the caller's value goes through the call
+          if (keep != null) { try { f.setCallingConvention("keep_" + keep); kept++; } catch (Exception e) { if (kept == 0) println("no keep_ calling conventions in this 6809.cspec: " + e); } }
           f.setCustomVariableStorage(true); java.util.List<Variable> ps = new java.util.ArrayList<>();
           for (char c : t[1].toCharArray()) { Register rg = currentProgram.getRegister(String.valueOf(c)); if (rg != null) ps.add(new ParameterImpl("in_" + c, new Undefined2DataType(), rg, currentProgram)); }
           f.replaceParameters(ps, Function.FunctionUpdateType.CUSTOM_STORAGE, true, SourceType.USER_DEFINED); set++;
           // third column `ret` (wpc_regargs.py): output registers read by the callers (CC = carry / zero flags, D, X, Y, U; at most three joined with `+`): declared as the return storage, so a caller's
           // `bcs` / `ldb` after the call reads the callee's result instead of an undefined register (AFM 3f:913d returns B and X; 3f:b4ca, 3f:879f return the carry)
+          if (t.length > 3 && t[2].isEmpty()) f.setReturn(VoidDataType.dataType, VariableStorage.VOID_STORAGE, SourceType.USER_DEFINED);   // no caller reads a register: void (the default return `A` also confused loops, AFM 2d:4ac1)
           if (t.length > 2 && !t[2].isEmpty()) {
             try {
               java.util.List<Varnode> vn = new java.util.ArrayList<>(); int sz = 0;
@@ -57,7 +60,7 @@ public class WpcExport extends GhidraScript {
           }
         } catch (Exception e) { println("reg params failed " + t[0] + ": " + e); }
       }
-      println("register parameters declared: " + set + ", return storages declared: " + retSet);
+      println("register parameters declared: " + set + ", return storages declared: " + retSet + ", keep conventions: " + kept);
     }
     try (PrintWriter w = new PrintWriter(new FileWriter(out)); PrintWriter fc = new PrintWriter(new FileWriter(out + ".functions.csv"))) {
       fc.println("entry,name,bytes,decompiled");

@@ -21,9 +21,11 @@ public class WpcSeeds extends GhidraScript {
   int fillCallTargets() throws Exception {
     Listing l = currentProgram.getListing(); int made = 0; Set<Address> tg = new TreeSet<>();
     for (Instruction i : l.getInstructions(true)) { if (!i.getFlowType().isCall()) continue; Address ft = i.getFallThrough(); for (Address t : i.getFlows()) if (!t.equals(ft)) tg.add(t); }   // getFlows() also returns an overridden fall-through (every inline-argument site): not a call target (MB 1.06b: functions cut in the middle, 28:4607 instead of 28:4600)
+    Set<Address> direct = new HashSet<>(); for (Instruction i : l.getInstructions(true)) { String m = i.getMnemonicString().toLowerCase(); if (m.equals("jsr") || m.equals("bsr") || m.equals("lbsr")) if (getFunctionContaining(i.getAddress()) != null) for (Address t : i.getFlows()) if (!t.equals(i.getFallThrough())) direct.add(t); }
     for (Address t : tg) {
       MemoryBlock mb = currentProgram.getMemory().getBlock(t); if (mb == null || !mb.isInitialized()) continue;   // a call into RAM / ASIC space (garbage decoded as code) is no function (MM 1.09c: 53 bogus functions at 0x0027..0x3fff)
-      if (getFunctionAt(t) != null || getFunctionContaining(t) != null || getDataContaining(t) != null) continue;
+      if (getFunctionAt(t) != null || getDataContaining(t) != null) continue;
+      if (getFunctionContaining(t) != null && !(direct.contains(t) && l.getInstructionAt(t) != null)) continue;   // a `jsr` into the middle of a routine is a second entry: a function of its own (AFM 3f:ad2e inside ad2b, 3f:8ecf)
       if (l.getInstructionAt(t) == null) { if (getInstructionContaining(t) != null || !disassemble(t)) continue; }
       if (createFunction(t, nm(t, "call_")) != null) made++;
     }
@@ -197,10 +199,74 @@ public class WpcSeeds extends GhidraScript {
     analyzeChanges(currentProgram);
     println("jump tails: jumps made call-return " + n + ", functions rebuilt " + fx);
   }
+  // Split functions: Ghidra's "Shared Return Calls" analyzer turns a plain `jmp` / `bra` into CALL_RETURN, also when its target is only the rest of the same routine (`jmp` to the next
+  // instruction, AFM 2f:4563, 35:4549). The rest then belongs to no function, and the orphan pass makes an `orph_` function of it: the decompilation loses the second half of the routine.
+  // A jump is given back its flow when nothing calls its target and every jump to it comes from one routine; the routine is rebuilt. Jumps listed by hand (WPC_JMP_TAILS, WPC_FLOW_OVERRIDES) stay.
+  Set<Address> listed(String env) { Set<Address> r = new HashSet<>(); String f = System.getenv(env); if (f == null || f.isEmpty()) return r;
+    try { for (String ln : Files.readAllLines(Paths.get(f))) { ln = ln.trim(); if (ln.isEmpty() || ln.startsWith("#")) continue; Address a = currentProgram.getAddressFactory().getAddress(ln.split("[ ,]")[0]); if (a != null) r.add(a); } } catch (Exception e) { println(env + ": " + e); } return r; }
+  Set<Address> healedTails = new TreeSet<>(); Map<Address, Address> healedOf = new TreeMap<>();
+  Set<Address> entries = new HashSet<>();   // entries given by a hand-checked seed (`registry entry ...`: reason that does not start with table / call / static): real entries, never merged into the routine that jumps to them (Monster Bash 35:4fb6, effect 3b:6506)
+  void readEntries(String file) throws Exception {
+    AddressSpace sp = currentProgram.getAddressFactory().getDefaultAddressSpace();
+    for (String line : Files.readAllLines(Paths.get(file))) { String[] p = line.split(",", 3); if (p.length < 3 || p[2].matches("(table|call|static|task|vector|unreferenced|code-like|orphan|direct|start).*") || !p[1].trim().matches("[0-9a-fA-F]{4}")) continue; int v = Integer.parseInt(p[1].trim(), 16);
+      if (p[0].equals("fix") || p[0].equalsIgnoreCase("3f")) entries.add(sp.getAddress(v)); else { MemoryBlock b = currentProgram.getMemory().getBlock("BANK" + p[0].trim().toUpperCase()); if (b != null) entries.add(b.getStart().add(v - 0x4000)); } }
+  }
+  // A tail healed early can turn out to be shared once more code is decoded (AFM 3f:c9c6, reached by `bra` / `jmp` from 20 routines): it becomes a function again and its jumps CALL_RETURN, else its body is copied into each of them.
+  int reshareTails() throws Exception {
+    int n = 0; Listing l = currentProgram.getListing(); Map<Address, List<Instruction>> by = new TreeMap<>();
+    for (Instruction i : l.getInstructions(true)) { String m = i.getMnemonicString().toLowerCase(); if (!(m.equals("jmp") || m.equals("bra") || m.equals("lbra"))) continue; Address[] fl = i.getFlows(); if (fl.length == 1 && healedTails.contains(fl[0])) by.computeIfAbsent(fl[0], k -> new ArrayList<>()).add(i); }
+    for (Address t : by.keySet()) {
+      Set<Address> own = new TreeSet<>(); for (Instruction i : by.get(t)) { Iterator<Function> it = currentProgram.getFunctionManager().getFunctionsOverlapping(new AddressSet(i.getAddress())); while (it.hasNext()) own.add(it.next().getEntryPoint()); }
+      Set<Address> far = new TreeSet<>(); Function host = getFunctionContaining(t); for (Instruction i : by.get(t)) { Function c = getFunctionContaining(i.getAddress()); if (c != null && (host == null || !c.equals(host))) far.add(c.getEntryPoint()); }
+      if (getFunctionAt(t) == null && own.size() < 2 && far.isEmpty()) continue;
+      if (getFunctionAt(t) == null) { if (createFunction(t, nm(t, "tail_")) == null) continue; }
+      for (Instruction i : by.get(t)) { Function c = getFunctionContaining(i.getAddress()); if (c != null && !c.getEntryPoint().equals(t)) { i.setFlowOverride(FlowOverride.CALL_RETURN); own.add(c.getEntryPoint()); } }
+      for (Address e : own) { Function c = getFunctionAt(e); if (c != null) ghidra.app.cmd.function.CreateFunctionCmd.fixupFunctionBody(currentProgram, c, monitor); } n++;
+    }
+    println("tails found shared after all: " + n); return n;
+  }
+  // Last pass: a plain `jmp` / `bra` to the entry of another function that something calls, or that two routines or more jump to, is a tail call. Ghidra's own analyzer misses the functions made late (table and gap passes):
+  // their body was then copied into every routine that jumps to them (Monster Bash 3f:cb20, AFM 3f:8dd4 the reset routine: 8 copies).
+  void tailCalls() throws Exception {
+    Listing l = currentProgram.getListing(); Map<Address, List<Instruction>> by = new TreeMap<>(); Set<Address> called = new HashSet<>(); int n = 0;
+    for (Instruction i : l.getInstructions(true)) { String m = i.getMnemonicString().toLowerCase(); Address ft = i.getFallThrough(); Address[] fl = i.getFlows();
+      if ((m.equals("jmp") || m.equals("bra") || m.equals("lbra")) && fl.length == 1) { if (getFunctionAt(fl[0]) != null) by.computeIfAbsent(fl[0], k -> new ArrayList<>()).add(i); }
+      else if (i.getFlowType().isCall()) for (Address t : fl) if (!t.equals(ft)) called.add(t); }
+    Set<Address> redo = new TreeSet<>();
+    for (Address t : by.keySet()) { Set<Address> own = new TreeSet<>(); List<Instruction> js = new ArrayList<>();
+      for (Instruction i : by.get(t)) { Function c = getFunctionContaining(i.getAddress()); if (c == null || c.getEntryPoint().equals(t)) continue; own.add(c.getEntryPoint()); if (i.getFlowOverride() == FlowOverride.NONE) js.add(i); }
+      if (js.isEmpty() || own.size() < 2 && !called.contains(t)) continue;
+      for (Instruction i : js) { i.setFlowOverride(FlowOverride.CALL_RETURN); redo.add(getFunctionContaining(i.getAddress()).getEntryPoint()); n++; } }
+    for (Address e : redo) { Function c = getFunctionAt(e); if (c != null) ghidra.app.cmd.function.CreateFunctionCmd.fixupFunctionBody(currentProgram, c, monitor); }
+    println("tail jumps made call-return: " + n + " in " + redo.size() + " functions");
+  }
+  int healSplits(boolean report) throws Exception {
+    Listing l = currentProgram.getListing(); Set<Address> tails = listed("WPC_JMP_TAILS"), fixed = listed("WPC_FLOW_OVERRIDES"), rebuild = new TreeSet<>(); int n = 0;
+    Map<Address, List<Instruction>> by = new TreeMap<>(); Set<Address> called = new HashSet<>();
+    for (Instruction i : l.getInstructions(true)) { Address ft = i.getFallThrough();
+      boolean ov = i.getFlowOverride() == FlowOverride.CALL_RETURN; String m = i.getMnemonicString().toLowerCase();
+      if (m.equals("jmp") || m.equals("bra") || m.equals("lbra")) { Address[] fl = i.getFlows(); if (fl.length == 1 && !fixed.contains(i.getAddress()) && (ov || getFunctionAt(fl[0]) != null)) by.computeIfAbsent(fl[0], k -> new ArrayList<>()).add(i); }
+      else if (i.getFlowType().isCall()) for (Address t : i.getFlows()) if (!t.equals(ft)) called.add(t); }
+    for (Address t : by.keySet()) {
+      if (tails.contains(t) || entries.contains(t) || called.contains(t) || !currentProgram.getMemory().getBlock(t).isInitialized()) continue;
+      Function ft = getFunctionAt(t); if (ft != null && !ft.getName().matches("(orph_|gap_|call_|FUN_).*")) continue;   // a named or table entry is a real entry
+      Set<Address> own = new TreeSet<>(); for (Instruction i : by.get(t)) { Function c = getFunctionContaining(i.getAddress()); if (c != null) own.add(c.getEntryPoint()); else own.add(i.getAddress()); }
+      boolean other = false; for (ghidra.program.model.symbol.Reference r : getReferencesTo(t)) { if (r.getReferenceType().isCall() && !by.get(t).stream().anyMatch(i -> i.getAddress().equals(r.getFromAddress()))) other = true; if (r.getReferenceType().isData() && getInstructionAt(r.getFromAddress()) != null && r.getSource() != ghidra.program.model.symbol.SourceType.ANALYSIS) other = true; }
+      if (report && (other || own.size() != 1)) { StringBuilder q = new StringBuilder(); for (ghidra.program.model.symbol.Reference r : getReferencesTo(t)) q.append(r.getReferenceType() + "<-" + r.getFromAddress() + " "); println("split kept " + t + " owners " + own + " refs " + q); }
+      if (other || own.size() != 1) continue; Address e = own.iterator().next(); if (e.equals(t) || getFunctionAt(e) == null) continue;
+      Function fe = getFunctionAt(e); if (fe.isThunk()) fe.setThunkedFunction(null);   // a stub `jmp t` is a thunk of t: Ghidra deletes it with t
+      if (ft != null) removeFunction(ft); for (Instruction i : by.get(t)) i.setFlowOverride(FlowOverride.NONE); rebuild.add(e); healedTails.add(t); healedOf.put(t, e); n++; if (report) println("split healed " + e + " + " + t);
+    }
+    for (Address e : rebuild) { Function f = getFunctionAt(e); if (f != null) ghidra.app.cmd.function.CreateFunctionCmd.fixupFunctionBody(currentProgram, f, monitor); }
+    for (Address t : healedOf.keySet()) if (getFunctionContaining(t) == null) println("heal lost " + t + " of " + healedOf.get(t) + " now in " + getFunctionAt(healedOf.get(t)));
+    println("split functions healed: " + n); return n;
+  }
   public void run() throws Exception {
+    String[] args = getScriptArgs(); readEntries(args[0]);
     applyFlowOverrides();
     applyJmpTails();
-    String[] args = getScriptArgs(); int callTotal = 0; for (int r = 0; r < 4; r++) { int c = fillCallTargets(); callTotal += c; if (c == 0) break; analyzeChanges(currentProgram); } println("call-target functions added: " + callTotal);
+    int callTotal = 0; for (int r = 0; r < 4; r++) { int c = fillCallTargets(); callTotal += c; if (c == 0) break; analyzeChanges(currentProgram); } println("call-target functions added: " + callTotal);
+    for (int r = 0; r < 4; r++) if (healSplits(false) == 0) break;
     for (int r = 0; r < 4; r++) { int c = fillOrphanSites(false); if (c == 0) break; analyzeChanges(currentProgram); callTotal += fillCallTargets(); analyzeChanges(currentProgram); }
     println("call-target functions after the orphan pass: " + callTotal);
     int gapTotal = 0; for (int r = 0; r < 6; r++) { int g = fillGaps(); gapTotal += g; if (g == 0) break; analyzeChanges(currentProgram); }
@@ -236,6 +302,8 @@ public class WpcSeeds extends GhidraScript {
     }
     println("table seeds: candidates " + cand.size() + ", functions added " + total + ", rejected " + rejected + ", in already-decoded territory (counted per round) " + skipped + ", rounds " + (rounds + 1));
     fillOrphanSites(true);
+    for (int r = 0; r < 4; r++) if (healSplits(true) == 0) break;
+    reshareTails(); tailCalls();
     applyFlowOverrides();   // again: code decoded by the tiers above
     dropBogusFunctions();
     dropListedFunctions();

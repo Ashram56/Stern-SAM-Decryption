@@ -17,7 +17,8 @@ case $MODE in
   revert) for f in 6x09_pull.sinc 6809.cspec 6x09.sinc; do [ -f "$L/$f.before_fix" ] && cp "$L/$f.before_fix" "$L/$f"; done ;;
   sleigh) save "$L/6x09_pull.sinc"; cp "$H/6x09_pull.sinc" "$L/"; [ -f "$L/6809.cspec.before_fix" ] && cp "$L/6809.cspec.before_fix" "$L/6809.cspec" ;;
   full)   save "$L/6x09_pull.sinc"; save "$L/6809.cspec"; cp "$H/6x09_pull.sinc" "$H/6809.cspec" "$L/"
-          save "$L/6x09.sinc"; python3 "$H/direct_call.py" "$L/6x09.sinc.before_fix" "$L/6x09.sinc" ;;
+          save "$L/6x09.sinc"; python3 "$H/direct_call.py" "$L/6x09.sinc.before_fix" "$L/6x09.sinc"
+          python3 "$H/keep_models.py" "$H/6809.cspec" "$L/6809.cspec" ;;
   *) echo "mode: full|sleigh|revert" >&2; exit 1 ;;
 esac
 "$G/support/sleigh" "$L/6809.slaspec" >/dev/null 2>&1
