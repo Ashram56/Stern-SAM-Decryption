@@ -20,13 +20,65 @@ public class WpcSeeds extends GhidraScript {
   // site carries inline arguments); precise because the call site is an instruction Ghidra already decoded.
   int fillCallTargets() throws Exception {
     Listing l = currentProgram.getListing(); int made = 0; Set<Address> tg = new TreeSet<>();
-    for (Instruction i : l.getInstructions(true)) { if (!i.getFlowType().isCall()) continue; for (Address t : i.getFlows()) tg.add(t); }
+    for (Instruction i : l.getInstructions(true)) { if (!i.getFlowType().isCall()) continue; Address ft = i.getFallThrough(); for (Address t : i.getFlows()) if (!t.equals(ft)) tg.add(t); }   // getFlows() also returns an overridden fall-through (every inline-argument site): not a call target (MB 1.06b: functions cut in the middle, 28:4607 instead of 28:4600)
     for (Address t : tg) {
       MemoryBlock mb = currentProgram.getMemory().getBlock(t); if (mb == null || !mb.isInitialized()) continue;   // a call into RAM / ASIC space (garbage decoded as code) is no function (MM 1.09c: 53 bogus functions at 0x0027..0x3fff)
       if (getFunctionAt(t) != null || getFunctionContaining(t) != null || getDataContaining(t) != null) continue;
       if (l.getInstructionAt(t) == null) { if (getInstructionContaining(t) != null || !disassemble(t)) continue; }
       if (createFunction(t, nm(t, "call_")) != null) made++;
     }
+    return made;
+  }
+  // tier 1c: inline-argument sites that no function contains. WpcSetup disassembles every site, so a routine that nothing calls (reached by a script or a 2-byte table) is half decoded:
+  // the bytes before its first site stay undefined and the gap pass skips it. Walk back from the site to the end of the previous function / foreign data, decode from there, and keep the
+  // function when its flow reaches the site. A clean routine found on the way (ends before the site) is kept too. Sites left over are printed (`orphan site`).
+  Map<Address, Address> argOwner = null;
+  boolean sane(Function f) {
+    boolean any = false; Instruction last = null; for (Instruction in : currentProgram.getListing().getInstructions(f.getBody(), true)) { any = true; last = in; String m = in.getMnemonicString().toLowerCase(); if (m.startsWith("swi") || m.equals("sync") || m.equals("cwai")) return false;
+      if (!in.getFlowType().isCall()) for (Address q : in.getFlows()) if (getInstructionAt(q) == null && !q.equals(in.getFallThrough()) && (getInstructionContaining(q) != null || !disassemble(q) || getInstructionAt(q) == null)) return false; }   // a branch into bytes that do not decode: text or a table read as code (MB 28:523c, 3a:5a10)
+    return any && last != null && (last.getFallThrough() == null || getFunctionAt(last.getFallThrough()) != null);
+  }
+  int fillOrphanSites(boolean report) throws Exception {
+    Listing l = currentProgram.getListing(); int made = 0, left = 0; List<Address> sites = new ArrayList<>(); argOwner = new HashMap<>();
+    for (Instruction i : l.getInstructions(true)) { String pc = l.getComment(CodeUnit.PRE_COMMENT, i.getAddress()); if (pc == null || !(pc.startsWith("args") || pc.startsWith("jump_args"))) continue;
+      sites.add(i.getAddress()); int n = pc.startsWith("jump_args") ? 3 : pc.trim().split("\\s+").length - 1; for (int k = 0; k < n; k++) argOwner.put(i.getMaxAddress().add(1 + k), i.getAddress()); }
+    for (Address s : sites) {
+      if (getFunctionContaining(s) != null || getInstructionAt(s) == null) continue;
+      Address base = currentProgram.getMemory().getBlock(s).getStart(), st = s;
+      for (int g = 0; g < 600 && st.compareTo(base) > 0; g++) { Address p = st.subtract(1);
+        if (getFunctionContaining(p) != null) break;
+        if (l.getDefinedDataContaining(p) != null) { Address ow = argOwner.get(p); if (ow == null || getFunctionContaining(ow) != null) break; }
+        st = p; }
+      boolean done = false;
+      for (int tries = 0; tries < 12 && !done && st.compareTo(s) <= 0; tries++) {
+        AddressSet before = new AddressSet(); for (Instruction ii : l.getInstructions(new AddressSet(st, s), true)) before.add(ii.getMinAddress(), ii.getMaxAddress());
+        if (getInstructionContaining(st) == null && !disassemble(st)) break;
+        if (getInstructionAt(st) == null) break;
+        Function f = createFunction(st, nm(st, "orph_")); if (f == null) break;
+        boolean hit = f.getBody().contains(s);
+        if (!sane(f)) { AddressSet bs = new AddressSet(f.getBody()).intersect(new AddressSet(st, s)); removeFunction(f); clearListing(bs.subtract(before)); break; }
+        made++; if (hit) { done = true; break; }
+        Address nx = null; for (Address q = f.getBody().getMaxAddress().add(1); q.compareTo(s) <= 0; q = q.add(1)) { if (getFunctionContaining(q) != null) continue; Address ow = argOwner.get(q); if (ow != null && getFunctionContaining(ow) != null) continue; nx = q; break; }
+        if (nx == null || nx.compareTo(st) <= 0) break; st = nx;
+      }
+      // a small table (2-byte pointers of the same bank, text) sits before the code: try the addresses its words point to, then the positions that open with a usual first opcode
+      if (!done && getFunctionContaining(s) == null) {
+        List<Address> cs = new ArrayList<>(); long span = s.subtract(st); TreeSet<Address> ptrs = new TreeSet<>();
+        for (int k = 0; k + 1 < span && k < 400; k++) { int w = ((getByte(st.add(k)) & 0xff) << 8) | (getByte(st.add(k + 1)) & 0xff); long d = w - st.getOffset(); if (d > k + 1 && d <= span && k < 64) ptrs.add(st.add(d)); }
+        cs.addAll(ptrs);
+        for (int k = 1; k <= span && k < 400; k++) { int op = getByte(st.add(k)) & 0xff; if ("34 bd 8d 86 cc 8e ce 10 c6 96 dc b6 fc 9e 0d 7d 0f 7f 32".contains(String.format("%02x", op))) cs.add(st.add(k)); }
+        for (Address c : cs) {
+          if (getFunctionContaining(c) != null || getInstructionContaining(c) != null && getInstructionAt(c) == null || l.getDefinedDataContaining(c) != null) continue;
+          AddressSet before = new AddressSet(); for (Instruction ii : l.getInstructions(new AddressSet(st, s), true)) before.add(ii.getMinAddress(), ii.getMaxAddress());
+          if (getInstructionAt(c) == null && !disassemble(c)) continue;
+          Function f = createFunction(c, nm(c, "orph_")); if (f == null) continue;
+          if (f.getBody().contains(s) && sane(f)) { made++; done = true; break; }
+          AddressSet bs = new AddressSet(f.getBody()).intersect(new AddressSet(st, s)); removeFunction(f); clearListing(bs.subtract(before));
+        }
+      }
+      if (!done && getFunctionContaining(s) == null) { left++; if (report) println("orphan site " + s + " walk-back start " + st); }
+    }
+    println("orphan sites: functions added " + made + ", sites left " + left);
     return made;
   }
   // tier 3: gap fill
@@ -149,6 +201,8 @@ public class WpcSeeds extends GhidraScript {
     applyFlowOverrides();
     applyJmpTails();
     String[] args = getScriptArgs(); int callTotal = 0; for (int r = 0; r < 4; r++) { int c = fillCallTargets(); callTotal += c; if (c == 0) break; analyzeChanges(currentProgram); } println("call-target functions added: " + callTotal);
+    for (int r = 0; r < 4; r++) { int c = fillOrphanSites(false); if (c == 0) break; analyzeChanges(currentProgram); callTotal += fillCallTargets(); analyzeChanges(currentProgram); }
+    println("call-target functions after the orphan pass: " + callTotal);
     int gapTotal = 0; for (int r = 0; r < 6; r++) { int g = fillGaps(); gapTotal += g; if (g == 0) break; analyzeChanges(currentProgram); }
     println("gap fill: functions added " + gapTotal);
     mergeTails(); analyzeChanges(currentProgram);
@@ -181,6 +235,7 @@ public class WpcSeeds extends GhidraScript {
       if (added == 0) break;
     }
     println("table seeds: candidates " + cand.size() + ", functions added " + total + ", rejected " + rejected + ", in already-decoded territory (counted per round) " + skipped + ", rounds " + (rounds + 1));
+    fillOrphanSites(true);
     applyFlowOverrides();   // again: code decoded by the tiers above
     dropBogusFunctions();
     dropListedFunctions();
