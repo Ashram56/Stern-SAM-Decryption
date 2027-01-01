@@ -15,6 +15,7 @@ import java.io.*;
 import java.nio.file.*;
 
 public class WpcExport extends GhidraScript {
+  String rg(Function f) { StringBuilder b = new StringBuilder(); for (AddressRange r : f.getBody()) b.append(b.length() > 0 ? " " : "").append(r.getMinAddress()).append("-").append(r.getMaxAddress()); return b.toString(); }
   public void run() throws Exception {
     String out = getScriptArgs()[0]; Listing l = currentProgram.getListing();
     // the inline-argument sites set by WpcSetup are lost where WpcSeeds re-creates a function (the listing is cleared and the call is decoded again with the default fall-through): apply them again from analysis/inline_sites.csv
@@ -32,13 +33,14 @@ public class WpcExport extends GhidraScript {
     int n = 0, bad = 0;
     // env WPC_REG_PARAMS = file `entry,regs` made by wpc_regargs.py: declare the registers a function reads before writing (D = A and/or B, X, Y, U) as its parameters BEFORE any decompile,
     // so every call site passes them (`lda #0x55 ; jsr c133` -> call_c133(0x55..) instead of call_c133(); AFM 1.13b 3f:bd9a)
-    String rp = System.getenv("WPC_REG_PARAMS");
+    String rp = System.getenv("WPC_REG_PARAMS"); java.util.Set<Address> thru = new java.util.HashSet<>(); int cut = 0, mended = 0;
     if (rp != null && new File(rp).exists()) {
       int set = 0, retSet = 0, kept = 0;
       for (String line : Files.readAllLines(Paths.get(rp))) {
-        String[] t = line.split(","); if (t.length < 2 || t[0].equals("entry")) continue; String keep = t.length > 3 ? t[3] : null;
+        String[] t = line.split(","); if (t.length < 2 || t[0].equals("entry")) continue; String keep = t.length > 3 ? t[3] : null; boolean pass = t.length > 4 && !t[4].isEmpty();
         Function f = null; for (Function g : l.getFunctions(true)) { if (g.getEntryPoint().toString().equals(t[0])) { f = g; break; } }
         if (f == null) continue;
+        if (pass) thru.add(f.getEntryPoint());
         try {
           // fourth column `keep`: registers the callee gives back unchanged -> calling convention `keep_<regs>` (6809.cspec, made by spec/keep_models.py), so the caller's value goes through the call
           if (keep != null) { try { f.setCallingConvention("keep_" + keep); kept++; } catch (Exception e) { if (kept == 0) println("no keep_ calling conventions in this 6809.cspec: " + e); } }
@@ -63,7 +65,7 @@ public class WpcExport extends GhidraScript {
       println("register parameters declared: " + set + ", return storages declared: " + retSet + ", keep conventions: " + kept);
     }
     try (PrintWriter w = new PrintWriter(new FileWriter(out)); PrintWriter fc = new PrintWriter(new FileWriter(out + ".functions.csv"))) {
-      fc.println("entry,name,bytes,decompiled");
+      fc.println("entry,name,bytes,decompiled,ranges");   // ranges: the body as `start-end` pieces separated by blanks (an address cited in a rule can lie inside a routine)
       for (Function f : l.getFunctions(true)) {
         if (f.isThunk() && f.getName().matches("far_[0-9a-f]{2}_[0-9a-f]{4}")) continue;   // WPC_FAR_THUNK stubs (WpcSetup): not ROM code
         DecompileResults r = di.decompileFunction(f, 60, monitor); boolean ok = r != null && r.decompileCompleted();
@@ -79,6 +81,16 @@ public class WpcExport extends GhidraScript {
             if (r2 != null && r2.decompileCompleted()) { r = r2; ok = true; retried = "/* retry: parameters D, X, Y, U declared (WpcExport, overlapping-input fix) */\n"; }
           } catch (Exception e) { println("retry failed " + f.getEntryPoint() + ": " + e); }
         }
+        // Retry for blocks removed as unreachable: an argument D that the callee only passes through (half of D kept) can make the decompiler take the other half for the constant 0, and a whole loop goes (Monster Bash 30:5219,
+        // `jsr 86bd` after a loop on A). Decompile once more without that argument on the callees, keep the result when fewer blocks are removed.
+        if (ok && !thru.isEmpty()) { String c0 = r.getDecompiledFunction().getC(); int u0 = c0.split("Removing unreachable").length - 1;
+          if (u0 > 0) { cut++; java.util.Map<Function, java.util.List<Variable>> old = new java.util.LinkedHashMap<>();
+            for (Function c : f.getCalledFunctions(monitor)) { if (c.isThunk()) c = c.getThunkedFunction(true); if (c.equals(f) || !thru.contains(c.getEntryPoint()) || old.containsKey(c)) continue;
+              java.util.List<Variable> a = new java.util.ArrayList<>(), b = new java.util.ArrayList<>(); for (Parameter q : c.getParameters()) { Variable v = new ParameterImpl(q.getName(), q.getDataType(), q.getRegister(), currentProgram); a.add(v); if (!q.getRegister().getName().equals("D")) b.add(v); }
+              old.put(c, a); c.replaceParameters(b, Function.FunctionUpdateType.CUSTOM_STORAGE, true, SourceType.USER_DEFINED); }
+            if (!old.isEmpty()) { DecompileResults r2 = di.decompileFunction(f, 60, monitor);
+              if (r2 != null && r2.decompileCompleted() && r2.getDecompiledFunction().getC().split("Removing unreachable").length - 1 < u0) { r = r2; mended++; retried = "/* retry: D not passed to the callees that only give half of it back (WpcExport, removed-blocks fix) */\n"; }
+              for (Function c : old.keySet()) c.replaceParameters(old.get(c), Function.FunctionUpdateType.CUSTOM_STORAGE, true, SourceType.USER_DEFINED); } } }
         w.println("// ==== " + f.getEntryPoint() + " " + f.getName());
         if (ok) { w.print(retried); String cs = r.getDecompiledFunction().getC(); w.println(cs);
           // the decompiler drops some pre-comments (merged statements, duplicated tails): list every inline-argument site of the body when the C shows fewer `args` comments than the listing has
@@ -88,9 +100,10 @@ public class WpcExport extends GhidraScript {
           w.println("/* decompile failed: " + (r == null ? "null" : String.valueOf(r.getErrorMessage()).replace("*/", "* /").replace("\n", " ")) + " (disassembly fallback below) */");
           for (Instruction ins : l.getInstructions(f.getBody(), true)) w.println("// " + ins.getAddress() + "  " + ins.toString());
           w.println(); bad++; }
-        fc.println(f.getEntryPoint() + "," + f.getName() + "," + f.getBody().getNumAddresses() + "," + ok); n++;
+        fc.println(f.getEntryPoint() + "," + f.getName() + "," + f.getBody().getNumAddresses() + "," + ok + "," + rg(f)); n++;
       }
     }
+    println("functions with removed blocks: " + cut + ", mended by the retry: " + mended);
     int gaps = 0; long gapBytes = 0, romBytes = 0;
     try (PrintWriter cv = new PrintWriter(new FileWriter(out + ".coverage.csv"))) {
       cv.println("block,start,end,bytes,kind");

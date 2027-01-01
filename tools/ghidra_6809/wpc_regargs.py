@@ -222,9 +222,10 @@ for k in funcs:
     if ab or len({'A', 'B'} & w) == 1: r.append('D')   # only one half written: D is returned whole, the kept half goes through as input -> output (a convention that keeps half of D makes the decompiler fold constants, AFM 37:4608)
     order = {'CC': 0, 'D': 1, 'A': 1, 'B': 1, 'X': 2, 'Y': 3, 'U': 4}; r.sort(key=lambda x: order[x]); RET[k] = r[:3]   # at most three registers (composite return storage)
 with open(sys.argv[3], 'w', newline='') as f:
-    wr = csv.writer(f); wr.writerow(['entry', 'regs', 'ret', 'keep'])
+    wr = csv.writer(f); wr.writerow(['entry', 'regs', 'ret', 'keep', 'pass'])
     for k, e in funcs.items():
         half = len({'A', 'B'} & OUT[k]) == 1; p = sorted((IN[k] | ({'A'} if half else set())) & {'A', 'B', 'X', 'Y', 'U'}); regs_ = ''.join(sorted({'D' if r in 'AB' else r for r in p}))
         keep = ('' if {'A', 'B'} & OUT[k] else 'D') + ''.join(x for x in 'XYU' if x not in OUT[k])   # registers the callee leaves as they were (never written, or saved and restored at every exit)
-        wr.writerow([e, regs_, '+'.join(RET[k]), keep])
+        thru = 'D' if half and not {'A', 'B'} & IN[k] else ''   # `pass`: D is an input only because half of it goes through unchanged (the callee reads neither half)
+        wr.writerow([e, regs_, '+'.join(RET[k]), keep, thru])
 print('functions', len(funcs), 'with register inputs', sum(1 for k in funcs if IN[k] & {'A', 'B', 'X', 'Y', 'U'}))

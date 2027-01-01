@@ -208,6 +208,15 @@ public class WpcSeeds extends GhidraScript {
   Set<Address> entries = new HashSet<>();   // entries given by a hand-checked seed (`registry entry ...`: reason that does not start with table / call / static): real entries, never merged into the routine that jumps to them (Monster Bash 35:4fb6, effect 3b:6506)
   void readEntries(String file) throws Exception {
     AddressSpace sp = currentProgram.getAddressFactory().getDefaultAddressSpace();
+    // a table candidate (`table 3b:710c stride 11 (run 24)`) counts as an entry when its table lies in a bank that holds code (5 functions or more: not graphics or text) and not right beside its target
+    // (AFM 2b:4592, a lamp effect that another lamp effect also jumps to, 35:4a9b, 35:4af5, 3f:fa33)
+    Map<String, Integer> nf = new HashMap<>(); for (Function f : currentProgram.getFunctionManager().getFunctions(true)) { MemoryBlock b = currentProgram.getMemory().getBlock(f.getEntryPoint()); if (b != null) nf.merge(b.getName(), 1, Integer::sum); }
+    java.util.regex.Pattern tp = java.util.regex.Pattern.compile("table ([0-9a-f]{2}):([0-9a-f]{4}) .*"); int nt = 0;
+    for (String line : Files.readAllLines(Paths.get(file))) { String[] p = line.split(",", 3); if (p.length < 3) continue; java.util.regex.Matcher m = tp.matcher(p[2]); if (!m.matches()) continue;
+      int v = Integer.parseInt(p[1].trim(), 16), tv = Integer.parseInt(m.group(2), 16); boolean fx = p[0].equals("fix"); String tb = "BANK" + m.group(1).toUpperCase(), vb = "BANK" + p[0].trim().toUpperCase();
+      if (tv < 0x8000 && nf.getOrDefault(tb, 0) < 5) continue; if ((fx ? tv >= 0x8000 : tb.equals(vb) && tv < 0x8000) && Math.abs(tv - v) < 0x200) continue;
+      if (fx) entries.add(sp.getAddress(v)); else { MemoryBlock b = currentProgram.getMemory().getBlock(vb); if (b == null) continue; entries.add(b.getStart().add(v - 0x4000)); } nt++; }
+    println("table candidates kept as entries: " + nt);
     for (String line : Files.readAllLines(Paths.get(file))) { String[] p = line.split(",", 3); if (p.length < 3 || p[2].matches("(table|call|static|task|vector|unreferenced|code-like|orphan|direct|start).*") || !p[1].trim().matches("[0-9a-fA-F]{4}")) continue; int v = Integer.parseInt(p[1].trim(), 16);
       if (p[0].equals("fix") || p[0].equalsIgnoreCase("3f")) entries.add(sp.getAddress(v)); else { MemoryBlock b = currentProgram.getMemory().getBlock("BANK" + p[0].trim().toUpperCase()); if (b != null) entries.add(b.getStart().add(v - 0x4000)); } }
   }
