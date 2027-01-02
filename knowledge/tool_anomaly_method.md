@@ -165,4 +165,5 @@ The jump targets left are in data read as code (graphics banks, overlapped bytes
 **Symptom.** `do {} while(true)` or a loop that stops at its first turn, with "Removing unreachable block" (Monster Bash 34:749a, 36:4b51, 39:57ea, 3f:a457; AFM 32:50c6, 36:4bb3, 2d:55f7).
 **Cause.** D is an argument (of the routine or of a callee) but the code uses only A or only B of it, and the other half is the loop counter: the decompiler takes that half for a constant.
 **Fix.** `WpcExport.java`: a routine with removed blocks is decompiled again with the argument D reduced to A, then to B, on itself and on each callee in turn; the version with fewer removed blocks is kept and a `/* retry: ... */` line says which argument was changed. Prototypes are restored afterwards.
+**Also.** The computed jump of the OS condition interpreter (`6e b6 10 ae`, 3f:b0d0 on all three games) is overridden without `WPC_FLOW_OVERRIDES`: without it MM b0ab killed the decompiler and gave 71 bad instructions.
 **Control.** Removed-block warnings: AFM 96 -> 91, Monster Bash 74 -> 70, Medieval Madness 65 (unchanged). Nothing else changes.

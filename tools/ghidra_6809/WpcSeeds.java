@@ -119,6 +119,9 @@ public class WpcSeeds extends GhidraScript {
       Instruction ins = getInstructionAt(ad); if (ins == null) { disassemble(ad); ins = getInstructionAt(ad); }
       if (ins != null) { ins.setFlowOverride(FlowOverride.CALL_RETURN); n++; }
     } } catch (Exception e) { println("flow overrides: " + e); }
+    // the condition interpreter of the WPC-95 OS (`jmp [a,y]` then `ldy`: 6e b6 10 ae, 3f:b0d0 on MM, AFM and MB) needs it every time: without it the decompiler dies on the routine (MM b0ab) and 70 bad instructions follow
+    try { Memory mm = currentProgram.getMemory(); Address at = currentProgram.getAddressFactory().getDefaultAddressSpace().getAddress(0x8000); byte[] pat = {0x6e, (byte) 0xb6, 0x10, (byte) 0xae};
+      for (at = mm.findBytes(at, pat, null, true, monitor); at != null && at.getAddressSpace().equals(currentProgram.getAddressFactory().getDefaultAddressSpace()); at = mm.findBytes(at.add(1), pat, null, true, monitor)) { Instruction i = getInstructionAt(at); if (i == null) { disassemble(at); i = getInstructionAt(at); } if (i != null) { i.setFlowOverride(FlowOverride.CALL_RETURN); n++; } } } catch (Exception e) { println("condition interpreter: " + e); }
     if ("1".equals(System.getenv("WPC_INDIRECT_JMP_AS_CALL"))) {   // every computed jump: no invented switch cases (their tables are unbounded for Ghidra)
       int m = 0; for (Instruction ins : currentProgram.getListing().getInstructions(true)) { if (ins.getFlowType().isJump() && ins.getFlowType().isComputed()) { ins.setFlowOverride(FlowOverride.CALL_RETURN); m++; } }
       println("computed jumps made CALL_RETURN: " + m);
