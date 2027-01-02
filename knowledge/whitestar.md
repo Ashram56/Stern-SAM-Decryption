@@ -1,0 +1,46 @@
+# Whitestar (6809 CPU board, 6809 display board, ARM7 sound board): taking a second game apart
+
+*Résumé (FR).* Ce qu'un deuxième jeu Whitestar a appris : même système d'exploitation à des adresses décalées, l'effet n'est pas ce qui circule
+sur le bus, et le rejeu des deux cartes donne les textes et le dessin séparés, sans rien effacer à la main.
+
+Measured on Ripley's Believe It or Not! (CPU 3.20, display 3.00), compared with Lord of the Rings. Addresses are examples: find yours.
+Ghidra and the 6809 method: [wpc_6809.md](wpc_6809.md), [ghidra_6809_fix.md](ghidra_6809_fix.md), [ghidra_6809_banked.md](ghidra_6809_banked.md).
+
+## 1. What two games share (code)
+- **Sound firmware.** `bios.u8` is byte for byte the same file in both games: compare the hash first, the decompile carries over. Only the small script ROM
+  (`u7`) and the samples are the game's.
+- **CPU operating system.** Same routines at shifted addresses. Match each routine to its twin, then check the number of inline argument bytes in the code of
+  the routine itself (it moves its own return address). Far call: 3 bytes (address, bank). Task sleep: 1. Task start: 4 or 5.
+- **Display firmware.** Same structure, other addresses.
+- The CPU's bank register is `$3200`; banks sit at 0x4000-0x7FFF, the top 32 KB are fixed.
+
+## 2. The effect number is not on the bus (code)
+The CPU holds a table of effects (193 records of 5 bytes in the example). The display board never receives that number. It receives bytes:
+an opcode, an object number, parameters. Example: `9B nn ...` shows display object `nn`, `9C` ends the scene.
+- One effect sends several objects in a row; one object serves several effects. Keep **two tables**, effects and objects, and a third for the senders.
+- To recognise a scene from outside the board, the object is the key. For a few objects one parameter byte also changes the picture (a continent, a multiplier):
+  sweep each byte the object reads and compare the pictures.
+- Each object's record says what happens when the same number is sent again (restart, or only refresh the values).
+- Some objects are never sent by the CPU, and some effects have no launcher: list both, do not drop them.
+
+## 3. Replaying both boards (replay)
+Two 6809 cores running the two ROMs, joined by the bus latch, are enough: no emulator of the machine. About 50 times real time in C++.
+- **Find the one routine that draws characters on the display board and hook it.** In the example a single routine draws every character. Logging its
+  arguments gives each text, its box and its font, with no image recognition.
+- **Then run the same object a second time with that routine skipped.** The result is the drawing alone, including the dots under the text.
+- Trap: for still pictures the board may draw the text once into a background page and copy that page on every frame. The hook then fires before the frame it
+  belongs to, and the log looks empty. Follow the copied pages too.
+- Trap: a few big numbers are drawn as pictures, not characters. They stay in the "drawing alone" run.
+- Trap: the two runs can slip by one frame. Match frames by likeness, not by index.
+- Free play needs its checksum as well as its setting; put balls in the trough before starting a game.
+- Values shown by an object asked for directly are mostly 00: a text box measured that way is a **minimum**.
+
+## 4. Order that worked
+1. Hash every file against the games already decoded.
+2. Profile file for the Ghidra script (inline arguments, far call, menu dispatchers); no game address in the script.
+3. Walk from the vectors and every code-pointer table; each seed carries its reason.
+4. Zero Ghidra failures is not coverage: also count the bytes nobody explains (0.57 % CPU, 5.08 % display in the example).
+5. Bus opcodes, objects, effects, senders; then the replay.
+6. Export the C with the meaning of inline arguments as comments (which effect, sound or coil a call names): it is what makes rules readable.
+
+Last updated 2027-01-02.
