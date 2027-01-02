@@ -12,6 +12,7 @@
 #   WPC_JMP_TAILS=file lists addresses (e.g. `c6aa`) of shared code reached by many `jmp` (task-end epilogue): each jmp becomes a call-return and the tail a function.
 set -e
 G=$1; R=$2; W=$3; L=${4:--}; S=$(cd "$(dirname "$0")" && pwd); mkdir -p "$W/proj" "$W/analysis"
+grep -q 'op = ~op;' "$G/Ghidra/Processors/MC6800/data/languages/6x09.sinc" || { echo "stock 6809 semantics (blt, bgt, com, ror, daa wrong): run install_fix.sh $G full first" >&2; exit 1; }
 python3 "$S/wpc_analyze.py" "$R" "$W/analysis" | tee "$W/analysis.log"
 if [ -f "$S/os_signatures/wpc95_os.json" ]; then
   python3 "$S/wpc_os_sig.py" match "$R" "$S/os_signatures/wpc95_os.json" "$W/analysis/os_labels.csv" | tee -a "$W/analysis.log"

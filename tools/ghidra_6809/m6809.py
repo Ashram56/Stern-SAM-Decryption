@@ -226,7 +226,7 @@ class CPU:
             if lo == 0xA: self.cc |= self.f8(); return
             if lo == 0xC: self.cc &= self.f8(); return
             if lo == 0xD:
-                self.a = 0xff if self.b & 0x80 else 0; self.nz16(self.d); self.sf(self.V, 0); return
+                self.a = 0xff if self.b & 0x80 else 0; self.nz16(self.d); return
             if lo in (0xE, 0xF):
                 pb = self.f8(); r1, r2 = pb >> 4, pb & 15
                 v1, v2 = self.tfr_get(r1), self.tfr_get(r2)

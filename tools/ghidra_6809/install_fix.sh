@@ -4,6 +4,7 @@
 #   full   (default) 6x09_pull.sinc (PULS/PULU ...PC = return) + 6809.cspec (A,B parameters replaced by D)
 #                    + 6x09.sinc: JSR extended is a direct `call addr` (stock Ghidra emits an indirect call through a constant: the decompiler learns the callee's
 #                    prototype too late and drops its declared outputs when the caller reads only some of them; Monster Bash 3f:a43d, 3f:8757)
+#                    + 6x09.sinc: wrong stock semantics of COMB, COM, BLT, BGT, ROR, DAA, SEX (spec/fix_semantics.py, checked by bench/semantics_bench.sh)
 #   sleigh           only the PULS/PULU fix, calling convention untouched (fewer changes in already-working output)
 #   revert           restore the files saved as *.before_fix
 # Spec files are those of Ghidra 11.2.1 (spec/*.ghidra_11.2.1 = the originals for diffing).
@@ -17,9 +18,13 @@ case $MODE in
   revert) for f in 6x09_pull.sinc 6809.cspec 6x09.sinc; do [ -f "$L/$f.before_fix" ] && cp "$L/$f.before_fix" "$L/$f"; done ;;
   sleigh) save "$L/6x09_pull.sinc"; cp "$H/6x09_pull.sinc" "$L/"; [ -f "$L/6809.cspec.before_fix" ] && cp "$L/6809.cspec.before_fix" "$L/6809.cspec" ;;
   full)   save "$L/6x09_pull.sinc"; save "$L/6809.cspec"; cp "$H/6x09_pull.sinc" "$H/6809.cspec" "$L/"
-          save "$L/6x09.sinc"; python3 "$H/direct_call.py" "$L/6x09.sinc.before_fix" "$L/6x09.sinc"
+          save "$L/6x09.sinc"; python3 "$H/direct_call.py" "$L/6x09.sinc.before_fix" "$L/6x09.sinc.tmp"
+          python3 "$H/fix_semantics.py" "$L/6x09.sinc.tmp" "$L/6x09.sinc"; rm -f "$L/6x09.sinc.tmp"
           python3 "$H/keep_models.py" "$H/6809.cspec" "$L/6809.cspec" ;;
   *) echo "mode: full|sleigh|revert" >&2; exit 1 ;;
 esac
-"$G/support/sleigh" "$L/6809.slaspec" >/dev/null 2>&1
+"$G/support/sleigh" "$L/6809.slaspec" > "$L/sleigh.log" 2>&1 || { cat "$L/sleigh.log" >&2; exit 1; }
 echo "6809 spec: $MODE applied, 6809.sla rebuilt in $L"
+if [ "$MODE" = full ]; then   # permanent control: every instruction against the 6809 core (about 10 s)
+  R=$(sh "$H/../bench/semantics_bench.sh" "$G" 6); echo "$R" | cut -c1-300; echo "$R" | grep -q ' 0 opcodes differ' || { echo "instruction semantics still wrong: do not export" >&2; exit 1; }
+fi

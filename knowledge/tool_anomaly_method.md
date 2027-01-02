@@ -186,3 +186,27 @@ The jump targets left are in data read as code (graphics banks, overlapped bytes
 **Trap.** "No instruction at the target" is not "data": a first version of `dropBroken` removed the interrupt handler 3f:dc79, because of an inline argument byte. Try to decode the target before you judge it.
 **Control.** `wpc_export_diff.py OLD.c NEW.c out.csv` lists the routines that are new, gone or changed between two exports, so that only those are read again.
 **Result.** AFM 4,437 functions, Monster Bash 5,277, Medieval Madness 4,757, 0 failures on the three; no text, position or effect of AFM lost. "Bad instruction" left in 1, 1 and 3 routines, all data.
+
+## Thirtieth fix: Ghidra's own 6809 instructions were wrong (2027-01-02)
+**Symptom.** C that decompiles without any warning and says something else than the ROM: `x + 1` where the ROM negates (`coma ; comb ; addd #1`, Monster Bash 3f:ef84), a limit test that reads the wrong way round. Nothing in the log points at it. **Every 6809 export made before this fix is affected** (WPC, WPC-95, Whitestar CPU, DMD and sound boards).
+**Cause.** Seven instructions of the stock `6x09.sinc` (Ghidra 11.2.1):
+
+| Instruction | Stock Ghidra | 6809 |
+|---|---|---|
+| `comb`, `com <mem>` | complements A, whatever the operand | complements the operand |
+| `blt`, `lblt` | taken when C and Z differ: reads as an unsigned `<=` | taken when N and V differ (signed `<`) |
+| `bgt`, `lbgt` | taken when N = V and C is set | taken when Z = 0 and N = V (signed `>`) |
+| `ror`, `rora`, `rorb` | bit 7 stays set when the carry is clear | bit 7 = old carry |
+| `daa` | loses a carry that was already set | the carry stays set |
+| `sex` | no flag | sets N and Z |
+
+**Fix.** `spec/fix_semantics.py`, applied by `install_fix.sh GHIDRA full`. It also writes `bhi` / `bls` with a logical or, so that the C reads `a <= b` instead of `(a < b) + (a == b)`.
+**Permanent control.** `bench/semantics_bench.sh GHIDRA [cases]` runs each of the 263 opcodes (every addressing mode, random registers, flags and memory) on Ghidra's p-code and on `m6809.py`, and compares registers, flags, PC and the whole memory: 14 opcodes differed before, 0 on 14,063 cases after. `install_fix.sh full` runs it and fails on a difference; `run_wpc_ghidra.sh` refuses to start on a stock `6x09.sinc`. A language module for another CPU deserves the same bench before its first export.
+**What to read again.** `wpc_signed_sites.py ROM decomp.c.functions.csv out.csv` lists the routines that hold one of these instructions. First the rows `condition`: a limit read from the C may be wrong by one or reversed.
+
+## Thirty-first fix: registers followed through the stack, absent monitor, pixels read as code (2027-01-02)
+**Symptom.** Sums kept in X, Y or U across calls are shown as unrelated `extraout_Y`, `in_Y` (Monster Bash 35:6297, 35:659e: the value of a shot).
+**Causes and fixes.**
+1. `wpc_regargs.py` knew only registers saved by the first instruction. `outputs()` now follows the origin of each register through `pshs` anywhere, `puls`, accesses to the frame, `tfr` / `exg`; a register is kept when it holds its entry value at every exit. It also finds registers loaded by `puls x` from something else, which passed for kept.
+2. The OS error report (3f:8346, 836e) calls a developer's monitor in bank 18 (3f:90eb `jsr $403f`, bank chosen by `ldb #$18 ; jsr 9134`). It counted as "may write everything", and so did everything that can report an error, that is most of the game. Bank 18 is filled with `rts` (39) on the three games: read from the ROM, the call keeps all registers. 1,700 more registers declared kept on Monster Bash; `in_Y` / `in_U` noise goes from 45 declarations to 3 in 35:6297.
+3. Image, sound and filling bytes read as code: `looksData` (a run of four FF, or direct-page operations only), and `dropInDataBanks` (a bank where routines hold under 1 % of the bytes, not reached by code of another bank nor given by a seed). AFM 0d:7e0f and 37:4bcb, Monster Bash banks 02, 05, 06, 0f... "Bad instruction" left: 0 on AFM and Monster Bash, 1 (data) on Medieval Madness.

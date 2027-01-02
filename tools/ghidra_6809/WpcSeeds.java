@@ -36,9 +36,15 @@ public class WpcSeeds extends GhidraScript {
   // the bytes before its first site stay undefined and the gap pass skips it. Walk back from the site to the end of the previous function / foreign data, decode from there, and keep the
   // function when its flow reaches the site. A clean routine found on the way (ends before the site) is kept too. Sites left over are printed (`orphan site`).
   Map<Address, Address> argOwner = null;
-  boolean sane(Function f) {
+  // bytes that decode but are no code: FF filling (`stu $ffff`, AFM 0d:7e0f) or a table of small numbers (`ror $05 ; clr $02 ; jmp $03`, direct-page operations only: AFM 37:4bcb)
+  boolean looksData(Function f) throws Exception {
+    int n = 0, dp = 0, ff = 0; for (Instruction in : currentProgram.getListing().getInstructions(f.getBody(), true)) { byte[] b = in.getBytes(); n++; if ((b[0] & 0xff) < 0x10) dp++; for (byte x : b) { ff = x == -1 ? ff + 1 : 0; if (ff >= 4) return true; } }
+    return n > 0 && dp * 4 >= n * 3;
+  }
+  boolean sane(Function f) throws Exception {
     boolean any = false; Instruction last = null; for (Instruction in : currentProgram.getListing().getInstructions(f.getBody(), true)) { any = true; last = in; String m = in.getMnemonicString().toLowerCase(); if (m.startsWith("swi") || m.equals("sync") || m.equals("cwai")) return false;
       if (!in.getFlowType().isCall()) for (Address q : in.getFlows()) if (getInstructionAt(q) == null && !q.equals(in.getFallThrough()) && (getInstructionContaining(q) != null || !disassemble(q) || getInstructionAt(q) == null)) return false; }   // a branch into bytes that do not decode: text or a table read as code (MB 28:523c, 3a:5a10)
+    if (looksData(f)) return false;
     return any && last != null && (last.getFallThrough() == null || getFunctionAt(last.getFallThrough()) != null);
   }
   int fillOrphanSites(boolean report) throws Exception {
@@ -172,10 +178,23 @@ public class WpcSeeds extends GhidraScript {
         boolean dec = disassemble(q) && getInstructionAt(q) != null; if (!dec) { println("not decodable: " + i.getAddress() + " " + i + " -> " + q); return true; } println("decodable but not decoded: " + i.getAddress() + " -> " + q); } }
     return false;
   }
+  boolean looksDataQuiet(Function f) { try { return looksData(f); } catch (Exception e) { return false; } }
+  // Image and sound banks: under 1 % of the bank is held by functions, all of them from candidates of a table (Monster Bash banks 02, 05, 06, 0f: 16 `routines` made of pixels). Kept when code of another bank reaches them.
+  void dropInDataBanks() {
+    Set<String> data = new HashSet<>(); FunctionManager fm = currentProgram.getFunctionManager();
+    for (MemoryBlock b : currentProgram.getMemory().getBlocks()) { if (!b.getName().startsWith("BANK")) continue; long n = 0; Iterator<Function> it = fm.getFunctions(new AddressSet(b.getStart(), b.getEnd()), true); while (it.hasNext()) n += it.next().getBody().getNumAddresses(); if (n <= 0 || n * 100 >= b.getSize()) continue; int[] h = new int[256]; byte[] buf = new byte[(int) b.getSize()]; try { b.getBytes(b.getStart(), buf); } catch (Exception x) { continue; } int top = 0; for (byte x : buf) top = Math.max(top, ++h[x & 0xff]); if (top * 10 < buf.length * 9) data.add(b.getName()); }   // a bank filled with one byte (bank 18: rts, the absent monitor) is no data
+    Set<Address> del = new TreeSet<>();
+    for (boolean more = true; more; ) { more = false;
+      for (Function f : fm.getFunctions(true)) { MemoryBlock b = currentProgram.getMemory().getBlock(f.getEntryPoint()); if (b == null || !data.contains(b.getName()) || del.contains(f.getEntryPoint()) || entries.contains(f.getEntryPoint())) continue; boolean used = false;
+        for (Reference r : getReferencesTo(f.getEntryPoint())) { Function c = getFunctionContaining(r.getFromAddress()); if (c != null && !c.equals(f) && !del.contains(c.getEntryPoint())) { MemoryBlock cb = currentProgram.getMemory().getBlock(c.getEntryPoint()); if (!data.contains(cb.getName())) used = true; } }
+        if (!used) { del.add(f.getEntryPoint()); more = true; } } }
+    for (Address e : del) { Function f = getFunctionAt(e); if (f != null) { AddressSetView body = f.getBody(); removeFunction(f); for (AddressRange g : body) try { clearListing(g.getMinAddress(), g.getMaxAddress()); } catch (Exception x) { } } }
+    println("data banks " + new TreeSet<>(data) + ", routines dropped there: " + del.size() + " " + del);
+  }
   void dropBroken() {
     Set<Address> del = new TreeSet<>();
     for (Function f : currentProgram.getFunctionManager().getFunctions(true)) {
-      if (!broken(f)) continue; Set<Address> up = new TreeSet<>(); Deque<Address> q = new ArrayDeque<>(); q.add(f.getEntryPoint()); boolean ok = true;
+      if (!broken(f) && !looksDataQuiet(f)) continue; Set<Address> up = new TreeSet<>(); Deque<Address> q = new ArrayDeque<>(); q.add(f.getEntryPoint()); boolean ok = true;
       while (!q.isEmpty() && ok) { Address e = q.poll(); if (!up.add(e)) continue; if (entries.contains(e) || up.size() > 3) { ok = false; break; }
         for (Reference r : getReferencesTo(e)) { Function c = getFunctionContaining(r.getFromAddress()); if (c != null) q.add(c.getEntryPoint()); } }
       if (ok) del.addAll(up); else println("broken but reached: " + f.getEntryPoint());
@@ -399,7 +418,7 @@ public class WpcSeeds extends GhidraScript {
     adoptOrphans();
     reshareTails(); tailCalls(); dropFrameTails();
     applyFlowOverrides();   // again: code decoded by the tiers above
-    dropBogusFunctions(); dropBroken();
+    dropBogusFunctions(); dropBroken(); dropInDataBanks();
     dropListedFunctions();
   }
 }

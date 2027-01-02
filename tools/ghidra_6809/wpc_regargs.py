@@ -28,6 +28,7 @@ SST = {}   # (bank, addr) -> (offset, size) of a write into the stack frame (`st
 SDEL = {}  # (bank, addr) -> bytes the instruction adds below the stack pointer (pshs, leas)
 WR2 = ('std', 'stx', 'sty', 'stu'); WR1 = ('sta', 'stb', 'inc', 'dec', 'clr', 'com', 'neg', 'asl', 'lsl', 'asr', 'lsr', 'rol', 'ror')
 SZ = {'CC': 1, 'A': 1, 'B': 1, 'D': 2, 'DP': 1, 'X': 2, 'Y': 2, 'U': 2, 'PC': 2}
+FRM = {}; MOV = {}
 insn = {}   # (bank, addr) -> (len, mnemonic, reads, writes, target, kind)
 def decode(bank, a):
     k = (bank, a)
@@ -49,6 +50,11 @@ def decode(bank, a):
         if m in ('pshs', 'puls'): SDEL[k] = (1 if m == 'pshs' else -1) * sum(SZ.get(x.strip().upper(), 0) for x in i.op_str.split(','))
         if m == 'pshs': pushed = [x.strip().upper() for x in i.op_str.split(',') if x.strip().upper() in ('A', 'B')]  # stack order from the lowest address: A then B
         if m in ('pshs', 'puls'): STK[k] = {x.strip().upper() for x in i.op_str.split(',')}
+        op = i.operands[-1] if i.operands else None
+        if op is not None and op.type == capstone.m680x.M680X_OP_INDEXED and i.reg_name(op.idx.base_reg) == 's':   # an access to the stack frame: (offset or None, auto increment, plain)
+            FRM[k] = (op.idx.offset if not op.idx.offset_reg and not op.idx.inc_dec else None, op.idx.inc_dec, not op.idx.flags & 1)
+        if m in ('tfr', 'exg'): MOV[k] = [x.strip().upper() for x in i.op_str.split(',')]
+        if m in ('pshu', 'pulu'): MOV[k] = [x.strip().upper() for x in i.op_str.split(',')]
         res = (i.size, m, rd, wr, tgt, sread, pushed); break
     insn[k] = res; return res
 def far_target(bank, a, size):
@@ -59,6 +65,15 @@ def far_target(bank, a, size):
     if ad >= 0x8000: return (0x3f, ad)
     return (bk, ad)
 FAR = 0x8a05
+def window(bank, a, tgt):
+    """key of a direct call: fixed bank, same bank, or the bank chosen just before by `ldb #bank ; jsr set_bank` in the fixed bank (3f:90eb calls bank 18, the developer's monitor: filled with rts)"""
+    if tgt >= 0x8000: return (0x3f, tgt)
+    if a < 0x8000: return (bank, tgt)
+    o = fo(0x3f, a)
+    for j in range(5, 10):
+        if rom[o - j] == 0xc6 and rom[o - j + 2] == 0xbd and rom[o - j + 3] >= 0x80: return (rom[o - j + 1] & 0x3f, tgt)
+    return None
+def outs_of(k): return ALL if k is None else OUT[k] if k in OUT else set() if rom[fo(*k)] == 0x39 else ALL
 INL = {}; FARJ = set()   # wrapper -> inline bytes; FARJ = far-jump wrappers (`jump3`: inline hi lo bank, no return)
 if len(sys.argv) > 4:
     for r in csv.DictReader(open(sys.argv[4])):
@@ -110,8 +125,9 @@ def analyse(key):
             else: wr_any |= ALL
             exit_({x for x in w if x[0] == '~' and x[1:] not in OUT.get(fk, ALL)}); continue
         if m in ('bsr', 'jsr', 'lbsr'):   # a call whose target is unknown (indirect, or not a function) may write everything
-            ck = want(None if tgt is None else (bank if tgt < 0x8000 else 0x3f, tgt))
+            ck = None if tgt is None else window(bank, a, tgt); ck = ck if ck is not None and ck not in funcs and rom[fo(*ck)] == 0x39 else want(ck)
             if ck in funcs: inp |= IN[ck] - w; cw = OUT[ck]
+            elif ck is not None and rom[fo(*ck)] == 0x39: cw = set()
             else: cw = ALL; inp |= rd - w
             wr_any |= cw; work.append((a + size + (INL.get(tgt, 0) if tgt is not None and tgt >= 0x8000 else 0), frozenset((w | cw) - {'~' + x for x in cw}))); continue
         w2 = frozenset((set(w) | wr) - {'~' + x for x in wr}); wr_any |= wr
@@ -127,15 +143,93 @@ def analyse(key):
         work.append((a + size, w2))
     if n >= 4000: kept.clear()
     RUNS.add(key)
-    return inp, wr_any - kept
-for _ in range(20):
+    return inp, wr_any - kept, kept
+REG5 = ('A', 'B', 'X', 'Y', 'U'); ORD = ('CC', 'A', 'B', 'DP', 'X', 'Y', 'U', 'PC')
+def outputs(key):
+    """Registers that do not hold at every exit the value they had at the entry, followed through the stack (`pshs` anywhere, `puls`, `ldx 3,s`, `stb 2,s`) and tfr / exg. None when the walk
+    does not finish or finds no exit. A state is the origin of each register ('A' = the entry value of A, None = something else) and of each byte pushed."""
+    bank, a0 = key; st = {}; work = [(a0, ({r: r for r in REG5}, ()))]; n = 0; out = set(); ends = 0
+    def push(rg, sk, regs):
+        add = []
+        for x in ORD:
+            if x in regs or x in 'AB' and 'D' in regs: add += [(rg.get(x), q) if rg.get(x) else None for q in range(SZ[x])]
+        return tuple(add) + sk
+    def pull(rg, sk, regs):
+        for x in ORD:
+            if x in regs or x in 'AB' and 'D' in regs:
+                v, sk = sk[:SZ[x]], sk[SZ[x]:]
+                if x in rg: rg[x] = v[0][0] if len(v) == SZ[x] and v[0] and all(v[q] == (v[0][0], q) for q in range(SZ[x])) else None
+        return sk
+    def at(rg, sk, off, x):
+        v = sk[off:off + SZ[x]] if off is not None and off >= 0 else ()
+        rg[x] = v[0][0] if len(v) == SZ[x] and v[0] and all(v[q] == (v[0][0], q) for q in range(SZ[x])) else None
+    while work:
+        n += 1
+        if n > 6000: return None
+        a, (rg, sk) = work.pop()
+        if a in st:
+            o, ok = st[a]; m2 = {r: rg[r] if rg[r] == o[r] else None for r in REG5}; d = min(len(ok), len(sk))
+            k2 = tuple(x if x == y else None for x, y in zip(ok, sk)) if len(ok) == len(sk) else ()
+            if m2 == o and k2 == ok: continue
+            rg, sk = m2, k2
+        st[a] = (dict(rg), sk); d = decode(bank, a)
+        if d is None: return None
+        size, m, rd, wr, tgt, sread, pushed = d; rg = dict(rg); k = (bank, a); nxt = a + size
+        def leave():
+            out.update(r for r in REG5 if rg[r] != r)
+        def lose(c):
+            for r in c: rg[r] = None
+        if m == 'jsr' and tgt == FAR and far_target(bank, a, size) is not None: lose(OUT.get(far_target(bank, a, size), ALL)); work.append((nxt + 3, (rg, sk))); continue
+        if m == 'jsr' and tgt in FARJ: lose(OUT.get(far_target(bank, a, size), ALL)); leave(); ends += 1; continue
+        if m in ('bsr', 'jsr', 'lbsr'): lose(ALL if tgt is None else outs_of(window(bank, a, tgt))); work.append((nxt + (INL.get(tgt, 0) if tgt is not None and tgt >= 0x8000 else 0), (rg, sk))); continue
+        if m == 'pshs': sk = push(rg, sk, STK[k])
+        elif m == 'puls':
+            sk = pull(rg, sk, STK[k])
+            if 'PC' in STK[k]: leave(); ends += 1; continue
+        elif m == 'pshu': rg['U'] = None
+        elif m == 'pulu': lose([r for r in REG5 if r in MOV[k] or r in 'AB' and 'D' in MOV[k]] + ['U'])
+        elif m in ('tfr', 'exg'):
+            x, y = MOV[k]; vx, vy = rg.get(x), rg.get(y)
+            def put(r, v, z):
+                if r in rg: rg[r] = v if len(r) == len(z) and z in rg and (r in 'AB') == (z in 'AB') else None
+                elif r == 'D': lose('AB')
+                elif r == 'S': return ()
+                return sk
+            sk = put(y, vx, x)
+            if m == 'exg': sk = put(x, vy, y) if sk == st[a][1] else ()
+            if y == 'PC': leave(); ends += 1; continue
+        elif m == 'rts': leave(); ends += 1; continue
+        elif m == 'rti': continue
+        else:
+            f = FRM.get(k); src = {r: rg[r] for r in REG5}; lose(wr & set(REG5))
+            if m == 'lds': sk = ()
+            elif f is not None:
+                off, inc, plain = f
+                if m == 'leas': sk = () if off is None else ((None,) * -off + sk if off < 0 else sk[off:])
+                elif inc: sk = (sk[inc:] if inc > 0 else (None,) * -inc + sk)
+                elif plain and off is not None and m in ('lda', 'ldb', 'ldx', 'ldy', 'ldu'): at(rg, sk, off, m[2].upper())
+                elif plain and off is not None and m == 'ldd': at(rg, sk, off, 'A'); at(rg, sk, off + 1, 'B')
+                elif plain and off is not None and m in WR1 + WR2:
+                    w = {'sta': ['A'], 'stb': ['B'], 'std': ['A', 'B'], 'stx': ['X'], 'sty': ['Y'], 'stu': ['U']}.get(m); l = list(sk)
+                    v = [(src[r], q) if src[r] else None for r in w for q in range(SZ[r])] if w else [None]
+                    for q, z in enumerate(v):
+                        if 0 <= off + q < len(l): l[off + q] = z
+                    sk = tuple(l)
+        if m == 'jmp' and tgt is None: lose(ALL); leave(); ends += 1; continue
+        if m in ('bra', 'lbra', 'jmp'): work.append((tgt, (rg, sk))); continue
+        if tgt is not None and m in CONDB: work.append((tgt, (dict(rg), sk)))
+        work.append((nxt, (rg, sk)))
+    return out if ends else None
+CONDB = {'bcc', 'bcs', 'beq', 'bne', 'bmi', 'bpl', 'bhi', 'bls', 'bge', 'blt', 'bgt', 'ble', 'bvc', 'bvs', 'lbcc', 'lbcs', 'lbeq', 'lbne', 'lbmi', 'lbpl', 'lbhi', 'lbls', 'lbge', 'lblt', 'lbgt', 'lble', 'lbvc', 'lbvs'}
+for _ in range(40):
     changed = False
     for k in NEW - set(funcs): funcs[k] = name(k); IN[k] = set(); OUT[k] = set(); changed = True
     for k in funcs:
         if k in SLEEP: continue
-        i, w = analyse(k)
+        i, w, kept = analyse(k); o = outputs(k); w = (w if o is None else o - kept) | OUT[k]   # never shrinks: the passes settle
         if i != IN[k] or w != OUT[k]: IN[k], OUT[k] = i, w; changed = True
     if not changed and not NEW - set(funcs): break
+else: print('warning: register analysis not settled')
 CONDB = {'bcc', 'bcs', 'beq', 'bne', 'bmi', 'bpl', 'bhi', 'bls', 'bge', 'blt', 'bgt', 'ble', 'bvc', 'bvs', 'lbcc', 'lbcs', 'lbeq', 'lbne', 'lbmi', 'lbpl', 'lbhi', 'lbls', 'lbge', 'lblt', 'lbgt', 'lble', 'lbvc', 'lbvs'}
 CCW = ('add', 'sub', 'cmp', 'ld', 'tst', 'and', 'or', 'eor', 'inc', 'dec', 'neg', 'com', 'clr', 'lsl', 'lsr', 'asl', 'asr', 'rol', 'ror', 'mul', 'adc', 'sbc', 'bit', 'sex', 'abx', 'daa', 'andcc', 'orcc', 'st')
 OUTS = {k: set() for k in funcs}   # registers read by some caller right after the call
