@@ -76,6 +76,16 @@ public class WpcExport extends GhidraScript {
       }
       println("register parameters declared: " + set + ", return storages declared: " + retSet + ", keep conventions: " + kept);
     }
+    // A routine that answers by the carry but whose callers are not seen to read it (reached through a table, or the test comes after another call) was declared void: its C was empty (Monster Bash 36:4b92, 36:4d54, 33:43b9: 160 routines).
+    // Return CC when the code sets the carry on purpose (`orcc #1`, `andcc #fe`), or when the C of a small routine is empty although it has instructions.
+    if (rp != null) { int c1 = 0, c2 = 0; java.util.regex.Pattern empty = java.util.regex.Pattern.compile("\\)\\s*\\{\\s*(return;)?\\s*\\}\\s*$");
+      for (Function f : l.getFunctions(true)) { if (f.isThunk() || !f.getReturn().getVariableStorage().isVoidStorage()) continue; boolean carry = false; int work = 0;
+        for (Instruction ins : l.getInstructions(f.getBody(), true)) { byte[] b = ins.getBytes(); int op = b[0] & 0xff; if (b.length == 2 && (op == 0x1a && (b[1] & 1) == 1 || op == 0x1c && (b[1] & 1) == 0)) carry = true; if (op != 0x39 && op != 0x34 && op != 0x35 && op != 0x12 && op != 0x20 && op != 0x7e) work++; }
+        if (work == 0) continue; boolean em = false;
+        if (!carry) { if (f.getBody().getNumAddresses() > 80) continue; DecompileResults r = di.decompileFunction(f, 20, monitor); em = r != null && r.decompileCompleted() && empty.matcher(r.getDecompiledFunction().getC()).find(); if (!em) continue; }
+        Register cc = currentProgram.getRegister("CC"); f.setReturn(new Undefined1DataType(), new VariableStorage(currentProgram, cc), SourceType.USER_DEFINED);
+        if (em) { DecompileResults r = di.decompileFunction(f, 20, monitor); String c = r != null && r.decompileCompleted() ? r.getDecompiledFunction().getC() : ""; if (c.isEmpty() || java.util.regex.Pattern.compile("return \\w*CC;").matcher(c).find()) { f.setReturn(VoidDataType.dataType, VariableStorage.VOID_STORAGE, SourceType.USER_DEFINED); continue; } c2++; } else c1++; }
+      println("carry declared as the answer: " + c1 + " routines that set it, " + c2 + " whose C was empty"); }
     try (PrintWriter w = new PrintWriter(new FileWriter(out)); PrintWriter fc = new PrintWriter(new FileWriter(out + ".functions.csv"))) {
       fc.println("entry,name,bytes,decompiled,ranges");   // ranges: the body as `start-end` pieces separated by blanks (an address cited in a rule can lie inside a routine)
       for (Function f : l.getFunctions(true)) {

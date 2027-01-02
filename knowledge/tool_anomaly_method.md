@@ -167,3 +167,9 @@ The jump targets left are in data read as code (graphics banks, overlapped bytes
 **Fix.** `WpcExport.java`: a routine with removed blocks is decompiled again with the argument D reduced to A, then to B, on itself and on each callee in turn; the version with fewer removed blocks is kept and a `/* retry: ... */` line says which argument was changed. Prototypes are restored afterwards.
 **Also.** The computed jump of the OS condition interpreter (`6e b6 10 ae`, 3f:b0d0 on all three games) is overridden without `WPC_FLOW_OVERRIDES`: without it MM b0ab killed the decompiler and gave 71 bad instructions.
 **Control.** Removed-block warnings: AFM 96 -> 91, Monster Bash 74 -> 70, Medieval Madness 65 (unchanged). Nothing else changes.
+
+## Twenty-eighth fix: small tests shown as empty routines (2027-01-02)
+**Symptom.** `void f(void) { return; }` for a routine that has instructions (Monster Bash 36:4b92, 35:681a, 36:4d54: 160 empty routines; AFM 77).
+**Cause.** `wpc_regargs.py` declares as results only the registers that callers are seen to read. A test reached through a table, or whose caller reads the carry later, was declared void, and the decompiler drops a result nobody gets.
+**Fix.** `WpcExport.java` declares CC as the result when the routine sets the carry on purpose (`orcc #1`, `andcc #fe`), or when its C is empty although it has instructions and CC makes the answer appear.
+**Control.** Empty routines: Monster Bash 160 -> 83, AFM 77 -> 27; those left are a lone `rts` or save and restore registers. All other counts unchanged on the three games.
