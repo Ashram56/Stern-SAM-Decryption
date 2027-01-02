@@ -44,3 +44,16 @@ Two 6809 cores running the two ROMs, joined by the bus latch, are enough: no emu
 6. Export the C with the meaning of inline arguments as comments (which effect, sound or coil a call names): it is what makes rules readable.
 
 Last updated 2027-01-02.
+
+## 5. Closing the "unexplained bytes" list
+
+The goal is not zero bytes: a ROM keeps dead code, unused texts and pictures. It is **no byte without a class**, in a CSV: pointed by a table, text, picture, script, table, dead code, unreachable, filler.
+
+- **First fix the walker, then classify** (code). Three causes hid live bytes: raw sprites have 2 to 4 planes stored one behind the other while the header gives the size of one; a task's end routine is pushed on its
+  stack **byte by byte**, so no 16-bit reference to it exists; a script can be put into a task that already runs (`ldy #script`, store at the task's script field), not only given at its start.
+- **Record the first reader of each ROM byte in the replay** (address and PC), starting after the power-up checksum, which reads everything. A byte read has its explanation; a byte never read proves nothing.
+- **Record the routines that run** too: some "routines with no reference" do run; the others split into "address written somewhere" and "written nowhere" (inferred: dead).
+- Full-screen pictures that follow each other with no remainder and no pointer are a **dropped animation**: render the sheet, the owner will want to see it.
+
+Control games worth having besides one per rule: every award of a grid (force all of a line but one item, let the ROM award it), every result of a random draw (the draw depends on the instant: fork the same state with
+different waits until each result has come out), the end of each mode, and four players. While a timed mode waits, pulse a harmless switch every few seconds, or the ROM starts its ball search.
