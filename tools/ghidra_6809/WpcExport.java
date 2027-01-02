@@ -16,6 +16,10 @@ import java.nio.file.*;
 
 public class WpcExport extends GhidraScript {
   String rg(Function f) { StringBuilder b = new StringBuilder(); for (AddressRange r : f.getBody()) b.append(b.length() > 0 ? " " : "").append(r.getMinAddress()).append("-").append(r.getMaxAddress()); return b.toString(); }
+  /** parameters of c as variables; half = null: as they are, "": without D, "A" / "B": D replaced by that half. */
+  java.util.List<Variable> pv(Function c, String half) throws Exception { java.util.List<Variable> l = new java.util.ArrayList<>();
+    for (Parameter q : c.getParameters()) { Register g = q.getRegister(); boolean d = g != null && g.getName().equals("D"); if (d && half != null) { if (!half.isEmpty()) l.add(new ParameterImpl("in_" + half, ByteDataType.dataType, currentProgram.getRegister(half), currentProgram)); continue; } l.add(new ParameterImpl(q.getName(), q.getDataType(), q.getVariableStorage(), currentProgram)); }
+    return l; }
   public void run() throws Exception {
     String out = getScriptArgs()[0]; Listing l = currentProgram.getListing();
     // the inline-argument sites set by WpcSetup are lost where WpcSeeds re-creates a function (the listing is cleared and the call is decoded again with the default fall-through): apply them again from analysis/inline_sites.csv
@@ -91,14 +95,17 @@ public class WpcExport extends GhidraScript {
         }
         // Retry for blocks removed as unreachable: an argument D that the callee only passes through (half of D kept) can make the decompiler take the other half for the constant 0, and a whole loop goes (Monster Bash 30:5219,
         // `jsr 86bd` after a loop on A). Decompile once more without that argument on the callees, keep the result when fewer blocks are removed.
-        if (ok && !thru.isEmpty()) { String c0 = r.getDecompiledFunction().getC(); int u0 = c0.split("Removing unreachable").length - 1;
-          if (u0 > 0) { cut++; java.util.Map<Function, java.util.List<Variable>> old = new java.util.LinkedHashMap<>();
-            for (Function c : f.getCalledFunctions(monitor)) { if (c.isThunk()) c = c.getThunkedFunction(true); if (c.equals(f) || !thru.contains(c.getEntryPoint()) || old.containsKey(c)) continue;
-              java.util.List<Variable> a = new java.util.ArrayList<>(), b = new java.util.ArrayList<>(); for (Parameter q : c.getParameters()) { Variable v = new ParameterImpl(q.getName(), q.getDataType(), q.getRegister(), currentProgram); a.add(v); if (!q.getRegister().getName().equals("D")) b.add(v); }
-              old.put(c, a); c.replaceParameters(b, Function.FunctionUpdateType.CUSTOM_STORAGE, true, SourceType.USER_DEFINED); }
-            if (!old.isEmpty()) { DecompileResults r2 = di.decompileFunction(f, 60, monitor);
-              if (r2 != null && r2.decompileCompleted() && r2.getDecompiledFunction().getC().split("Removing unreachable").length - 1 < u0) { r = r2; mended++; retried = "/* retry: D not passed to the callees that only give half of it back (WpcExport, removed-blocks fix) */\n"; }
-              for (Function c : old.keySet()) c.replaceParameters(old.get(c), Function.FunctionUpdateType.CUSTOM_STORAGE, true, SourceType.USER_DEFINED); } } }
+        // Same fold when D is declared whole but only A or B is an input and the other half is a loop counter (Monster Bash 36:4b51, its own argument; 34:749a, the argument `lda #8` of its callee): try A alone, then B alone, on the function and on each callee.
+        if (ok) { int u0 = r.getDecompiledFunction().getC().split("Removing unreachable").length - 1;
+          if (u0 > 0) { cut++; int u1 = u0; java.util.Map<Function, java.util.List<Variable>> old = new java.util.LinkedHashMap<>(); StringBuilder how = new StringBuilder();
+            java.util.Set<Function> cs = new java.util.LinkedHashSet<>(); cs.add(f); for (Function c : f.getCalledFunctions(monitor)) cs.add(c.isThunk() ? c.getThunkedFunction(true) : c); if (cs.size() > 40) cs.clear();
+            for (int ps = 0; ps < 3 && u1 > 0; ps++) for (Function c : cs) { if (u1 == 0) break; if (ps == 0 && (c.equals(f) || !thru.contains(c.getEntryPoint()))) continue;
+              java.util.List<Variable> a = pv(c, null); boolean d = false; for (Variable v : a) if (v.getRegister() != null && v.getRegister().getName().equals("D")) d = true; if (!d) continue; String half = ps == 0 ? "" : ps == 1 ? "A" : "B";
+              java.util.List<Variable> full = pv(c, null); c.replaceParameters(pv(c, half), Function.FunctionUpdateType.CUSTOM_STORAGE, true, SourceType.USER_DEFINED);
+              DecompileResults r2 = di.decompileFunction(f, 60, monitor); int u2 = r2 != null && r2.decompileCompleted() ? r2.getDecompiledFunction().getC().split("Removing unreachable").length - 1 : 99;
+              if (u2 < u1) { r = r2; u1 = u2; old.putIfAbsent(c, full); how.append(" ").append(c.getEntryPoint()).append(ps == 0 ? " without D" : " D read as " + half); } else c.replaceParameters(full, Function.FunctionUpdateType.CUSTOM_STORAGE, true, SourceType.USER_DEFINED); }
+            for (Function c : old.keySet()) c.replaceParameters(old.get(c), Function.FunctionUpdateType.CUSTOM_STORAGE, true, SourceType.USER_DEFINED);
+            if (u1 < u0) { mended++; retried = "/* retry: removed blocks " + u0 + " -> " + u1 + ", argument D changed for this decompile:" + how + " */\n"; } } }
         w.println("// ==== " + f.getEntryPoint() + " " + f.getName());
         if (ok) { w.print(retried); String cs = r.getDecompiledFunction().getC(); w.println(cs);
           // the decompiler drops some pre-comments (merged statements, duplicated tails): list every inline-argument site of the body when the C shows fewer `args` comments than the listing has

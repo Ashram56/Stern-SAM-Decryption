@@ -160,3 +160,9 @@ The Twenty-fifth fix was not enough: the analyzer also gives each call of a mark
 
 The jump targets left are in data read as code (graphics banks, overlapped bytes in the blitter). The inline sites left are in the OS scheduler and sleep code, where the stack is switched. AFM controls: 596 text sites, 101 positions and 136 effects without loss, table edges 179.
 **Consequence.** A rule read in a routine listed in the old export's `cuts.csv` must be read again.
+
+## Twenty-seventh fix: loops folded because D is declared whole and only one half is an argument (2027-01-02)
+**Symptom.** `do {} while(true)` or a loop that stops at its first turn, with "Removing unreachable block" (Monster Bash 34:749a, 36:4b51, 39:57ea, 3f:a457; AFM 32:50c6, 36:4bb3, 2d:55f7).
+**Cause.** D is an argument (of the routine or of a callee) but the code uses only A or only B of it, and the other half is the loop counter: the decompiler takes that half for a constant.
+**Fix.** `WpcExport.java`: a routine with removed blocks is decompiled again with the argument D reduced to A, then to B, on itself and on each callee in turn; the version with fewer removed blocks is kept and a `/* retry: ... */` line says which argument was changed. Prototypes are restored afterwards.
+**Control.** Removed-block warnings: AFM 96 -> 91, Monster Bash 74 -> 70, Medieval Madness 65 (unchanged). Nothing else changes.
