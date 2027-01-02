@@ -36,9 +36,10 @@ public class WpcSeeds extends GhidraScript {
   // the bytes before its first site stay undefined and the gap pass skips it. Walk back from the site to the end of the previous function / foreign data, decode from there, and keep the
   // function when its flow reaches the site. A clean routine found on the way (ends before the site) is kept too. Sites left over are printed (`orphan site`).
   Map<Address, Address> argOwner = null;
-  // bytes that decode but are no code: FF filling (`stu $ffff`, AFM 0d:7e0f) or a table of small numbers (`ror $05 ; clr $02 ; jmp $03`, direct-page operations only: AFM 37:4bcb)
+  // bytes that decode but are no code: FF filling (`stu $ffff`, AFM 0d:7e0f) or a table of small numbers (`ror $05 ; clr $02 ; jmp $03`, direct-page operations only: AFM 37:4bcb),
+  // or a table of small words in front of the code (`neg $3d ; neg $3e ...`, four `neg` of the direct page: MM 1.09c 28:4ba8, all WPC 39:6138)
   boolean looksData(Function f) throws Exception {
-    int n = 0, dp = 0, ff = 0; for (Instruction in : currentProgram.getListing().getInstructions(f.getBody(), true)) { byte[] b = in.getBytes(); n++; if ((b[0] & 0xff) < 0x10) dp++; for (byte x : b) { ff = x == -1 ? ff + 1 : 0; if (ff >= 4) return true; } }
+    int n = 0, dp = 0, ff = 0, neg = 0; for (Instruction in : currentProgram.getListing().getInstructions(f.getBody(), true)) { byte[] b = in.getBytes(); n++; if ((b[0] & 0xff) < 0x10) dp++; if (b[0] == 0 && ++neg >= 4) return true; for (byte x : b) { ff = x == -1 ? ff + 1 : 0; if (ff >= 4) return true; } }
     return n > 0 && dp * 4 >= n * 3;
   }
   boolean sane(Function f) throws Exception {
@@ -90,6 +91,22 @@ public class WpcSeeds extends GhidraScript {
     println("orphan sites: functions added " + made + ", sites left " + left);
     return made;
   }
+  // one try at a function that opens in a gap; null = refused (bytes cleared again), `negEnd` = end of the last `neg <$nn` of a refused body (a table of small words in front of the code)
+  Address negEnd = null;
+  AddressSet tryGap(Address ad, Address endGap, AddressSet decoded) throws Exception {
+    Listing l = currentProgram.getListing(); negEnd = null; if (!disassemble(ad)) return null;
+    Function f = createFunction(ad, nm(ad, "gap_"));
+    if (f == null) { clearListing(ad, ad.add(Math.min(endGap.subtract(ad) + 1, 64) - 1)); return null; }
+    // the body may run out of the gap only into code decoded before (`jsr effect ; jmp cb16`: the shared end lies in the fixed bank; Monster Bash 2e:478c, 26 task stubs were refused)
+    AddressSetView body = f.getBody(); AddressSet inGap = new AddressSet(body).intersect(new AddressSet(ad, endGap)), out = new AddressSet(body).subtract(inGap); boolean ok = out.subtract(decoded).isEmpty() && inGap.getNumAddresses() >= 2;
+    Instruction last = ok ? l.getInstructionContaining(inGap.getMaxAddress()) : null;
+    if (ok) { ok = last != null && (last.getFlowType().isTerminal() || last.getFlowType().isJump() && last.getFallThrough() == null); }
+    if (ok) { for (Instruction in : l.getInstructions(body, true)) if (in.getMnemonicString().toLowerCase().startsWith("swi") || in.getMnemonicString().equalsIgnoreCase("sync")) ok = false; }
+    ok = ok && sane(f);   // a branch into bytes that do not decode: an image bank read as code
+    if (!ok) { AddressSet bs = new AddressSet(body).intersect(new AddressSet(ad, endGap)); int neg = 0; Address ne = null; for (Instruction in : l.getInstructions(body, true)) if (in.getBytes()[0] == 0) { neg++; ne = in.getMaxAddress().add(1); } if (neg >= 4) negEnd = ne;
+      removeFunction(f); clearListing(bs); return null; }   // clear only the gap itself: the flow of a rejected gap function may run into real code already decoded (MM 1.09c 2a:4fd5: body wiped)
+    return inGap;
+  }
   // tier 3: gap fill
   int fillGaps() throws Exception {
     Listing l = currentProgram.getListing(); int made = 0; AddressSet decoded = new AddressSet(); for (Instruction ii : l.getInstructions(true)) decoded.add(ii.getMinAddress(), ii.getMaxAddress());
@@ -102,16 +119,10 @@ public class WpcSeeds extends GhidraScript {
         if (l.getFunctionContaining(prev) == null || l.getFunctionContaining(ad) != null || l.getInstructionContaining(ad) != null || l.getDefinedDataContaining(ad) != null) continue;
         int gapEnd = i; while (gapEnd < size && l.getFunctionContaining(b.getStart().add(gapEnd)) == null && l.getInstructionContaining(b.getStart().add(gapEnd)) == null && l.getDefinedDataContaining(b.getStart().add(gapEnd)) == null) gapEnd++;
         if (gapEnd - i < 3) continue;
-        if (!disassemble(ad)) { continue; }
-        Function f = createFunction(ad, nm(ad, "gap_"));
-        if (f == null) { clearListing(ad, ad.add(Math.min(gapEnd - i, 64) - 1)); continue; }
-        // the body may run out of the gap only into code decoded before (`jsr effect ; jmp cb16`: the shared end lies in the fixed bank; Monster Bash 2e:478c, 26 task stubs were refused)
-        AddressSetView body = f.getBody(); AddressSet inGap = new AddressSet(body).intersect(new AddressSet(ad, b.getStart().add(gapEnd - 1))), out = new AddressSet(body).subtract(inGap); boolean ok = out.subtract(decoded).isEmpty() && inGap.getNumAddresses() >= 2;
-        Instruction last = ok ? l.getInstructionContaining(inGap.getMaxAddress()) : null;
-        if (ok) { ok = last != null && (last.getFlowType().isTerminal() || last.getFlowType().isJump() && last.getFallThrough() == null); }
-        if (ok) { for (Instruction in : l.getInstructions(body, true)) if (in.getMnemonicString().toLowerCase().startsWith("swi") || in.getMnemonicString().equalsIgnoreCase("sync")) ok = false; }
-        ok = ok && sane(f);   // a branch into bytes that do not decode: an image bank read as code
-        if (!ok) { AddressSet bs = new AddressSet(body).intersect(new AddressSet(ad, b.getStart().add(gapEnd - 1))); removeFunction(f); clearListing(bs); continue; }   // clear only the gap itself: the flow of a rejected gap function may run into real code already decoded (MM 1.09c 2a:4fd5: body wiped)
+        Address endGap = b.getStart().add(gapEnd - 1); AddressSet inGap = tryGap(ad, endGap, decoded);
+        // the code behind the table: first usual opening opcode within 16 bytes (WPC 39:6192, the text entry behind the table 39:6138)
+        if (inGap == null && negEnd != null) { Address e = negEnd; for (int k = 0; k < 16 && inGap == null && e.add(k).compareTo(endGap) < 0; k++) if ("34 bd 8d 86 cc 8e ce 10 c6 96 dc b6 fc 9e 0d 7d 0f 7f 32".contains(String.format("%02x", getByte(e.add(k)) & 0xff))) inGap = tryGap(e.add(k), endGap, decoded); }
+        if (inGap == null) continue;
         made++; decoded.add(inGap); i = (int) inGap.getMaxAddress().subtract(b.getStart());
       }
     }

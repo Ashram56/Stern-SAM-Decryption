@@ -26,6 +26,7 @@ public class WpcExport extends GhidraScript {
   java.util.List<Variable> pv(Function c, String half) throws Exception { java.util.List<Variable> l = new java.util.ArrayList<>();
     for (Parameter q : c.getParameters()) { Register g = q.getRegister(); boolean d = g != null && g.getName().equals("D"); if (d && half != null) { if (!half.isEmpty()) l.add(new ParameterImpl("in_" + half, ByteDataType.dataType, currentProgram.getRegister(half), currentProgram)); continue; } l.add(new ParameterImpl(q.getName(), q.getDataType(), q.getVariableStorage(), currentProgram)); }
     return l; }
+  boolean stub(Function f) { if (f == null || System.getenv("WPC_FAR_THUNK") == null) return false; long o = f.getEntryPoint().getOffset(); return o >= 0x3400 && o < 0x3c00; }
   public void run() throws Exception {
     String out = getScriptArgs()[0]; Listing l = currentProgram.getListing();
     // the inline-argument sites set by WpcSetup are lost where WpcSeeds re-creates a function (the listing is cleared and the call is decoded again with the default fall-through): apply them again from analysis/inline_sites.csv
@@ -42,6 +43,8 @@ public class WpcExport extends GhidraScript {
     // the "Non-Returning Functions - Discovered" analyzer marks routines that do return (3f:8346: `swi` then `puls pc`, and thunks to small routines), and the decompiler then drops everything after each call: no WPC routine is declared
     // no-return, the real ends of task are jumps handled by WPC_JMP_TAILS. Clear the mark and rebuild the body of the callers (found on AFM by the decoding thread of that game, same on MB: 85 cut calls)
     { int cl = 0, ov = 0; java.util.Set<Function> callers = new java.util.HashSet<>();
+      // a ROM routine that is only a far jump (Monster Bash 28:47d3, the START button) is made a thunk of the stub by Ghidra, and took its name: it must stay a routine of its own
+      if (System.getenv("WPC_FAR_THUNK") != null) for (Function f : l.getFunctions(true)) if (f.isThunk() && !stub(f) && stub(f.getThunkedFunction(false))) { f.setThunkedFunction(null); println("far jump alone kept as a routine: " + f.getEntryPoint()); }
       for (Function f : l.getFunctions(true)) if (f.hasNoReturn()) { f.setNoReturn(false); cl++; callers.addAll(f.getCallingFunctions(monitor)); println("no-return cleared: " + f.getEntryPoint()); }
       for (Instruction ci : l.getInstructions(true)) { if (ci.getFlowOverride() != FlowOverride.CALL_RETURN || !ci.getMnemonicString().toLowerCase().matches("l?[jb]sr")) continue; String pc = l.getComment(CodeUnit.PRE_COMMENT, ci.getAddress()); if (pc != null && pc.startsWith("jump_args")) continue;
         ci.setFlowOverride(FlowOverride.NONE); ov++; Function c = getFunctionContaining(ci.getAddress()); if (c != null) callers.add(c); }   // the analyzer also turns each call of a marked function into a call-return
@@ -99,7 +102,7 @@ public class WpcExport extends GhidraScript {
     try (PrintWriter w = new PrintWriter(new FileWriter(out)); PrintWriter fc = new PrintWriter(new FileWriter(out + ".functions.csv"))) {
       fc.println("entry,name,bytes,decompiled,ranges");   // ranges: the body as `start-end` pieces separated by blanks (an address cited in a rule can lie inside a routine)
       for (Function f : l.getFunctions(true)) {
-        if (f.isThunk() && f.getName().matches("far_[0-9a-f]{2}_[0-9a-f]{4}")) continue;   // WPC_FAR_THUNK stubs (WpcSetup): not ROM code
+        if (stub(f)) continue;   // WPC_FAR_THUNK stubs (WpcSetup): not ROM code
         DecompileResults r = di.decompileFunction(f, 60, monitor); boolean ok = r != null && r.decompileCompleted();
         // Retry for "Overlapping input varnodes": declare the whole registers D, X, Y, U as parameters, so a read of A / B / D before any write is a piece of one declared input instead of two overlapping inputs
         String retried = "";
