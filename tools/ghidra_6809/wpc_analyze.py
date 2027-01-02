@@ -90,7 +90,7 @@ def inline_wrappers(R, known=None):
                 if m and ptr in 'us': n += sum(REG[x.strip()] for x in m.group(1).split(','))
                 m = re.match(r'lea%s (-?\d+), %s$' % (ptr, ptr), tx)
                 if m: n += int(m.group(1))
-                if i.mnemonic in ('rts', 'jmp', 'lbra'): break
+                if i.mnemonic in ('rts', 'jmp', 'lbra') or (i.mnemonic.startswith('pul') and 'pc' in i.op_str): break   # the routine returns without advancing the return address: not a wrapper, do not read the next routine (Monster Bash 3f:f273)
         if fin and n > 0: out[t] = (n, cnt[t])
     # A raw `bd hh ll` byte match can straddle two instructions (AFM 1.13b 2c:5371 `20 bd` `86 00` `a7 62` reads as jsr 8600) and land
     # in the middle of an instruction of a real wrapper (8600 = second byte of `puls a,x,pc` of 3f:85f4; 860b inside `jsr b4d4` of 3f:8601),

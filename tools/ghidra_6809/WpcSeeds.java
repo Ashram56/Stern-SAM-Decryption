@@ -206,6 +206,19 @@ public class WpcSeeds extends GhidraScript {
     try { for (String ln : Files.readAllLines(Paths.get(f))) { ln = ln.trim(); if (ln.isEmpty() || ln.startsWith("#")) continue; Address a = currentProgram.getAddressFactory().getAddress(ln.split("[ ,]")[0]); if (a != null) r.add(a); } } catch (Exception e) { println(env + ": " + e); } return r; }
   Set<Address> healedTails = new TreeSet<>(); Map<Address, Address> healedOf = new TreeMap<>();
   Set<Address> entries = new HashSet<>();   // entries given by a hand-checked seed (`registry entry ...`: reason that does not start with table / call / static): real entries, never merged into the routine that jumps to them (Monster Bash 35:4fb6, effect 3b:6506)
+  // Jump targets left undecoded: in `jsr X ; jmp next ; bcs ...` (a compiler stub for a test) the shared-return analyzer makes the `jmp` a CALL_RETURN before its target is decoded, and nothing decodes it later: no function, no orphan site,
+  // no failure, the end of the routine is simply missing (Monster Bash 31:40c4, AFM 3a:7715; about 120 places per game). Decode every target of a jump that belongs to a function, then healSplits gives the flow back.
+  int decodeJumpTargets() throws Exception {
+    int n = 0; Listing l = currentProgram.getListing(); Set<Address> redo = new TreeSet<>();
+    for (int r = 0; r < 20; r++) { List<Address[]> todo = new ArrayList<>();
+      for (Instruction i : l.getInstructions(true)) { if (!i.getFlowType().isJump() && i.getFlowOverride() != FlowOverride.CALL_RETURN) continue; if (i.getMnemonicString().toLowerCase().matches("l?[jb]sr")) continue;
+        for (Address t : i.getFlows()) { MemoryBlock b = currentProgram.getMemory().getBlock(t); if (b == null || !b.isInitialized() || l.getInstructionContaining(t) != null || l.getDefinedDataContaining(t) != null) continue;
+          Function f = getFunctionContaining(i.getAddress()); if (f != null) todo.add(new Address[]{t, f.getEntryPoint()}); } }
+      int m = 0; for (Address[] q : todo) if (l.getInstructionContaining(q[0]) == null && disassemble(q[0]) && l.getInstructionAt(q[0]) != null) { m++; redo.add(q[1]); }
+      n += m; if (m == 0) break; }
+    for (Address e : redo) { Function c = getFunctionAt(e); if (c != null) ghidra.app.cmd.function.CreateFunctionCmd.fixupFunctionBody(currentProgram, c, monitor); }
+    println("undecoded jump targets decoded: " + n + " for " + redo.size() + " functions"); return n;
+  }
   void readEntries(String file) throws Exception {
     AddressSpace sp = currentProgram.getAddressFactory().getDefaultAddressSpace();
     // a table candidate (`table 3b:710c stride 11 (run 24)`) counts as an entry when its table lies in a bank that holds code (5 functions or more: not graphics or text) and not right beside its target
@@ -274,8 +287,9 @@ public class WpcSeeds extends GhidraScript {
     String[] args = getScriptArgs(); readEntries(args[0]);
     applyFlowOverrides();
     applyJmpTails();
+    decodeJumpTargets();
     int callTotal = 0; for (int r = 0; r < 4; r++) { int c = fillCallTargets(); callTotal += c; if (c == 0) break; analyzeChanges(currentProgram); } println("call-target functions added: " + callTotal);
-    for (int r = 0; r < 4; r++) if (healSplits(false) == 0) break;
+    for (int r = 0; r < 15; r++) { int d = decodeJumpTargets(); if (d > 0) { fillCallTargets(); analyzeChanges(currentProgram); } if (healSplits(false) == 0 && d == 0) break; }
     for (int r = 0; r < 4; r++) { int c = fillOrphanSites(false); if (c == 0) break; analyzeChanges(currentProgram); callTotal += fillCallTargets(); analyzeChanges(currentProgram); }
     println("call-target functions after the orphan pass: " + callTotal);
     int gapTotal = 0; for (int r = 0; r < 6; r++) { int g = fillGaps(); gapTotal += g; if (g == 0) break; analyzeChanges(currentProgram); }
@@ -311,7 +325,7 @@ public class WpcSeeds extends GhidraScript {
     }
     println("table seeds: candidates " + cand.size() + ", functions added " + total + ", rejected " + rejected + ", in already-decoded territory (counted per round) " + skipped + ", rounds " + (rounds + 1));
     fillOrphanSites(true);
-    for (int r = 0; r < 4; r++) if (healSplits(true) == 0) break;
+    for (int r = 0; r < 15; r++) { int d = decodeJumpTargets(); if (d > 0) { fillCallTargets(); analyzeChanges(currentProgram); } if (healSplits(true) == 0 && d == 0) break; }
     reshareTails(); tailCalls();
     applyFlowOverrides();   // again: code decoded by the tiers above
     dropBogusFunctions();

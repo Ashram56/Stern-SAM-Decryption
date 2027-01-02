@@ -19,6 +19,9 @@ public class WpcSetup extends GhidraScript {
   Address a(int v) { return sp.getAddress(v); }
   int fileOff(int bank) { return rom.length - 0x10000 - (0x40 - bank) * 0x4000 + 0x8000; }
   public void run() throws Exception {
+    // that analyzer marks routines that return as no-return (the OS error logger 3f:8346, the far-call wrapper 3f:8a05 when WPC_FAR_THUNK is not set) and overrides the flow of each of their calls: the code after the call is lost (MM 1.09c: 717 routines cut)
+    for (String k : new String[]{"Non-Returning Functions - Discovered", "Non-Returning Functions - Known"}) { try { setAnalysisOption(currentProgram, k, "false"); println("analyzer off: " + k); } catch (Exception ex) { println("analyzer option not set: " + k + " " + ex); } }
+
     String[] args = getScriptArgs();
     rom = Files.readAllBytes(Paths.get(args[0]));
     mem = currentProgram.getMemory(); sp = currentProgram.getAddressFactory().getDefaultAddressSpace();

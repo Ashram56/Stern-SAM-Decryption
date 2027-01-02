@@ -31,12 +31,14 @@ public class WpcExport extends GhidraScript {
     } catch (Exception ex) { println("inline site re-apply failed: " + ex); }
     // the "Non-Returning Functions - Discovered" analyzer marks routines that do return (3f:8346: `swi` then `puls pc`, and thunks to small routines), and the decompiler then drops everything after each call: no WPC routine is declared
     // no-return, the real ends of task are jumps handled by WPC_JMP_TAILS. Clear the mark and rebuild the body of the callers (found on AFM by the decoding thread of that game, same on MB: 85 cut calls)
-    { int cl = 0; java.util.Set<Function> callers = new java.util.HashSet<>();
+    { int cl = 0, ov = 0; java.util.Set<Function> callers = new java.util.HashSet<>();
       for (Function f : l.getFunctions(true)) if (f.hasNoReturn()) { f.setNoReturn(false); cl++; callers.addAll(f.getCallingFunctions(monitor)); println("no-return cleared: " + f.getEntryPoint()); }
+      for (Instruction ci : l.getInstructions(true)) { if (ci.getFlowOverride() != FlowOverride.CALL_RETURN || !ci.getMnemonicString().toLowerCase().matches("l?[jb]sr")) continue; String pc = l.getComment(CodeUnit.PRE_COMMENT, ci.getAddress()); if (pc != null && pc.startsWith("jump_args")) continue;
+        ci.setFlowOverride(FlowOverride.NONE); ov++; Function c = getFunctionContaining(ci.getAddress()); if (c != null) callers.add(c); }   // the analyzer also turns each call of a marked function into a call-return
       for (Function c : callers) { try { ghidra.app.cmd.function.CreateFunctionCmd.fixupFunctionBody(currentProgram, c, monitor); } catch (Exception ex) { println("body not rebuilt: " + c.getEntryPoint() + " " + ex); } }
-      println("no-return marks cleared: " + cl + ", callers rebuilt: " + callers.size()); }
+      println("no-return marks cleared: " + cl + ", calls given back their fall-through: " + ov + ", callers rebuilt: " + callers.size()); }
     DecompInterface di = new DecompInterface(); DecompileOptions o = new DecompileOptions(); o.setPRECommentIncluded(true); o.setEOLCommentIncluded(true); di.setOptions(o); di.toggleCCode(true); di.toggleSyntaxTree(false); di.openProgram(currentProgram);
-    int n = 0, bad = 0;
+    int n = 0, bad = 0; java.util.List<String> cuts = new java.util.ArrayList<>();
     // env WPC_REG_PARAMS = file `entry,regs` made by wpc_regargs.py: declare the registers a function reads before writing (D = A and/or B, X, Y, U) as its parameters BEFORE any decompile,
     // so every call site passes them (`lda #0x55 ; jsr c133` -> call_c133(0x55..) instead of call_c133(); AFM 1.13b 3f:bd9a)
     String rp = System.getenv("WPC_REG_PARAMS"); java.util.Set<Address> thru = new java.util.HashSet<>(); int cut = 0, mended = 0;
@@ -106,9 +108,19 @@ public class WpcExport extends GhidraScript {
           w.println("/* decompile failed: " + (r == null ? "null" : String.valueOf(r.getErrorMessage()).replace("*/", "* /").replace("\n", " ")) + " (disassembly fallback below) */");
           for (Instruction ins : l.getInstructions(f.getBody(), true)) w.println("// " + ins.getAddress() + "  " + ins.toString());
           w.println(); bad++; }
+        if (ok) { String cs = r.getDecompiledFunction().getC();   // controls: code that the C does not show
+          for (Instruction ins : l.getInstructions(f.getBody(), true)) { Address ia = ins.getAddress(); boolean call = ins.getMnemonicString().toLowerCase().matches("l?[jb]sr"); String pc = l.getComment(CodeUnit.PRE_COMMENT, ia);
+            if (call && (pc == null || !pc.startsWith("jump_args"))) { Address nx = ins.getFallThrough();
+              if (nx == null) cuts.add(f.getEntryPoint() + "," + ia + ",call without fall-through,");
+              else if (getInstructionAt(nx) == null) cuts.add(f.getEntryPoint() + "," + ia + ",code after the call not decoded," + nx);
+              else if (!f.getBody().contains(nx)) cuts.add(f.getEntryPoint() + "," + ia + ",code after the call in another function," + nx); }
+            for (Address t : ins.getFlows()) { if (ins.getFlowType().isJump() && currentProgram.getMemory().getBlock(t) != null && currentProgram.getMemory().getBlock(t).isInitialized() && getInstructionAt(t) == null) cuts.add(f.getEntryPoint() + "," + ia + ",jump target not decoded," + t);
+              if (call) { Function g = getFunctionAt(t); if (g != null && cs.indexOf(g.getName()) < 0) cuts.add(f.getEntryPoint() + "," + ia + ",callee never named in the C," + g.getName()); } } } }
         fc.println(f.getEntryPoint() + "," + f.getName() + "," + f.getBody().getNumAddresses() + "," + ok + "," + rg(f)); n++;
       }
     }
+    try (PrintWriter cw = new PrintWriter(new FileWriter(out + ".cuts.csv"))) { cw.println("function,instruction,problem,detail"); for (String q : cuts) cw.println(q); }
+    { java.util.Map<String, Integer> kc = new java.util.TreeMap<>(); for (String q : cuts) kc.merge(q.split(",")[2], 1, Integer::sum); println("controls, code that the C does not show (decomp.c.cuts.csv): " + kc); }
     println("functions with removed blocks: " + cut + ", mended by the retry: " + mended);
     int gaps = 0; long gapBytes = 0, romBytes = 0;
     try (PrintWriter cv = new PrintWriter(new FileWriter(out + ".coverage.csv"))) {

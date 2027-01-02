@@ -144,3 +144,19 @@ Effect on Monster Bash, same seeds: `in_CC` 2,522 -> 1,111, calls to addresses t
 **Cause.** Ghidra's analyzer "Non-Returning Functions - Discovered" marks 3f:8346 (error log: `swi`, then `puls pc`, so it does return) and, on AFM, a thunk to 39:5e26.
 **Fix.** At the start of `run()`, `WpcExport.java` clears the mark of every function and rebuilds the body of its callers. Real ends of task are jumps (`WPC_JMP_TAILS`) and need no mark.
 **Control.** `grep -c "does not return" decomp.c` must give 0 (now 0 on both games); function counts, text sites, table edges and removed-block warnings unchanged on both.
+
+## Twenty-sixth fix: code that the C does not show, and the control that finds it (Attack From Mars, Monster Bash, Medieval Madness, 2027-01-02)
+The Twenty-fifth fix was not enough: the analyzer also gives each call of a marked function a CALL_RETURN flow, so the code after the call stays lost. Without `WPC_FAR_THUNK` the marked function can be the far-call wrapper 3f:8a05 itself: 717 routines of Medieval Madness stopped after a far call.
+1. **Cause removed.** `WpcSetup.java` switches off "Non-Returning Functions - Discovered / Known" before the analysis. `WpcExport.java` still clears any mark left and gives `jsr` / `bsr` their fall-through back (not the script and far-jump wrappers, comment `jump_args`).
+2. **New control.** `WpcExport.java` writes `decomp.c.cuts.csv`: call without fall-through, code after a call not decoded or in another function, jump target not decoded, callee never named in the C. Read it after every export, with `shows N of M` (N < M).
+3. **What it found at once.** In `jsr X ; jmp next ; bcs ...` (a compiler stub) the shared-return analyzer makes the `jmp` a CALL_RETURN before its target is decoded, and nothing decodes it later: the end of the routine is missing with no error at all (114 to 131 places per game; Monster Bash 31:40c4, 32:42fd, AFM 3a:7715). `WpcSeeds.java` `decodeJumpTargets` decodes them until none is left.
+4. `wpc_analyze.py`: a routine that ends with `puls ... pc` without advancing its return address is not an inline wrapper; the scan ran on into the next routine and took the byte after each call for an argument (Monster Bash 3f:f273, 3f:f281).
+
+| | Attack From Mars | Monster Bash | Medieval Madness |
+|---|---|---|---|
+| functions, failures | 4,403, 0 | 5,124, 0 | 4,696, 0 |
+| functions with an inline site not shown | 9 -> 6 | 10 -> 7 | 717 -> 6 |
+| jump targets not decoded | 117 -> 9 | 131 -> 8 | 114 -> 9 |
+
+The jump targets left are in data read as code (graphics banks, overlapped bytes in the blitter). The inline sites left are in the OS scheduler and sleep code, where the stack is switched. AFM controls: 596 text sites, 101 positions and 136 effects without loss, table edges 179.
+**Consequence.** A rule read in a routine listed in the old export's `cuts.csv` must be read again.
