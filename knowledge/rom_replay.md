@@ -20,3 +20,15 @@ It stays distinct from a **capture**: a PinMAME / MAME run of a whole emulated m
 5. **Confirm, do not replace, the decompile**: a replay value is kept when the decompiled routine explains it; a value the code cannot explain is a bug in the replay.
 
 Examples already in the repository's method: [decode_tricks_and_method.md](decode_tricks_and_method.md) section 1 (one routine in Unicorn, forced RNG, simulated game state).
+
+## A whole SAM machine in Unicorn (from Shrek 1.41, 2027-01-02)
+The ROM runs from its reset vector to attract, a free-play game, bonus, match and back, with no stub of the OS: only the interrupts and the board are supplied. Results: 79 lamp effects, 162 display effects, 143 rule values compared with the sheets.
+
+- **Interrupts**: the 4 kHz tick every 250 us (vector 0x18, handler number from the interrupt controller at 0xfffff090), the sound FIQ, and the mains zero-cross bit at 60 Hz (without it the boot waits). When the scheduler spins on the OS tick, skip to the next tick: a game second costs about 0.1 s.
+- **Board**: switch matrix answered at the strobe, flash bank register remapped, and a small table model: a coil edge moves the ball (trough, ejects, drop targets). Switches that act when they **open** (Shrek castle guard: record +0xe = 0x800) need the closed state first.
+- **Start a game**: free play through the ROM's own `adj_set`, balls in the trough, START pressed. Save the state after the boot, in the lane and in play: every check then starts in 1 s.
+- **Unit of the score**: compare deltas of the score on a few shots with the sheet before trusting any value. A value of the sheets missing in a run is first a scenario problem: wait for the intro, validate the playfield (the first hit of a ball refreshes the rules before the handler runs).
+- **Forced and natural starts are complementary**: starting each effect alone covers all of them, but effects that read their caller's argument or the state show zeros; re-run the rule scenarios and record what the game starts itself (texts, lamps owned).
+- **Find the routine of each lamp**: hook the OS lamp primitives and give each write to the last entered function that calls the lamp library (the return address is wrong: gcc tail-calls them). Compare with the rule table.
+
+Unicorn pitfalls: an `until` address inside an already translated block is missed (return to a fixed trap page instead); mapping memory or clearing the code cache inside a hook crashes (map every region before the run); a code hook fires on a predicated instruction even when its condition is false; do not edit a script while its `spawn` workers start.

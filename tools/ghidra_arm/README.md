@@ -22,3 +22,14 @@ TF_ROM=rom.bin TF_SEEDS=seeds.txt TF_EXTRA=extra.txt TF_NAMES=names.txt \
 
 ## Read-only blocks: keep RAM variables writable (from Star Trek)
 Mapping the whole OS and game image read-only makes Ghidra fold reads of RAM variables stored inside those ranges into constants (the current-task pointer, so task fields `+0x30/+0x34` appear as literals) and gives "Read-only address is written" warnings (1,471 on Star Trek). Split the image: code read-only, variable area writable and not executable (Star Trek: OS 0..0x2fe5c RO + OSVAR 0x2fe5c..0x339e8 RW; GAME 0x01000000..0x01061800 RO + GAMEVAR after it; recompute the bounds per ROM from the addresses of those warnings). On tf_180 the OS block ends at 0x30aa0 and the RAM variables (0x31468, 0x314b0 ...) lie outside any block: 0 such warnings, nothing to split; check the count on every new ROM.
+
+## Variant from Shrek 1.41: boundary seeds and a call check (`boundary_seeds/`, 2027-01-02)
+For a SAM image of 2006-2008 (OS, then the game copied to 0x01000000). Labels: code, on Shrek 1.41 and five CPU-board boot EPROMs (01.02 to 03.10).
+1. `layout.py IMAGE OUT.lay [2000000]` reads the memory map from the reset code: no constant to edit per ROM (second argument for a boot EPROM).
+2. `seeds.py ROM OUT.tsv LAYOUT [NAMES] [FIX]`: targets of `bl`, plus the first instruction after every terminator that nothing else reaches. It starts at the true entry, also for functions known only to a pointer table. Cases a plain scan misses, all handled or listed in the fix file:
+   - function reached only by a tail branch (143 on Shrek): taken when a pointer or a prologue confirms it;
+   - code right after a `bl` to a function that never returns (`noreturn.tsv`, env `NORET`): that `bl` is a terminator; without it the next function is silently absorbed;
+   - the first function of a copied part (0x01000000, or the first code after its data) and the reset code reached through the vector words (0x68, 0xcc, abort handler): nothing ends before them.
+3. `GapReport.java` lists the bytes in no function. **A gap is not proof of data**: it counts only bytes Ghidra disassembled, and switch-case code also shows as a gap although the C has it.
+4. `check_calls.py ROM LAYOUT EXPORT.c` is the real completeness check: every `bl` of the image must be visible in the C of its function. On an export that already showed "0 failure, 0 bad instruction, 0 gap" it found 12 lost calls in 3 missing functions (reset code, first game function, a service task). After the fix: 12,230 calls, 25 not visible, all in blocks removed because a list is empty in that ROM. Run it on every ARM export.
+"Removing unreachable block" on a predicated instruction (condition field below AL) is harmless; on a plain block, read why the condition is constant.

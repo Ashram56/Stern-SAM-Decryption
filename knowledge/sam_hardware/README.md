@@ -291,3 +291,5 @@ above; the Tron board design is in the Tron project's files, `hardware/fiber_emi
 | `tools/bus_trace.cpp` + `s_*.txt` | harness (hw_trace plus `buscap SECONDS LABEL` and `peek`) and the scenarios used |
 | `tools/seq.py`, `stats.py`, `ana.py`, `ana2.py` | print per-tick sequences, timing statistics, access counts from a trace |
 | `tools/la_capture_decode.py` | decodes Vincent's PulseView CSV exports into bus cycles |
+
+- [usb_and_boot_eprom.md](usb_and_boot_eprom.md): the firmware of the USB host chip carried by the game ROM, and what the boot EPROM does (from Shrek).
