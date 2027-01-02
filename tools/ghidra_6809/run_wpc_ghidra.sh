@@ -13,6 +13,7 @@
 set -e
 G=$1; R=$2; W=$3; L=${4:--}; S=$(cd "$(dirname "$0")" && pwd); mkdir -p "$W/proj" "$W/analysis"
 grep -q 'op = ~op;' "$G/Ghidra/Processors/MC6800/data/languages/6x09.sinc" || { echo "stock 6809 semantics (blt, bgt, com, ror, daa wrong): run install_fix.sh $G full first" >&2; exit 1; }
+for d in "$G"/Ghidra/Features/Decompiler/os/linux_x86_64/decompile; do [ ! -f "$d" ] || grep -q 'Condition decided by a constant' "$d" || { echo "stock decompiler (swaps the halves of D): run build_decompiler.sh $G first" >&2; exit 1; }; done
 python3 "$S/wpc_analyze.py" "$R" "$W/analysis" | tee "$W/analysis.log"
 if [ -f "$S/os_signatures/wpc95_os.json" ]; then
   python3 "$S/wpc_os_sig.py" match "$R" "$S/os_signatures/wpc95_os.json" "$W/analysis/os_labels.csv" | tee -a "$W/analysis.log"

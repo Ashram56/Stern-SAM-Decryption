@@ -26,5 +26,6 @@ esac
 "$G/support/sleigh" "$L/6809.slaspec" > "$L/sleigh.log" 2>&1 || { cat "$L/sleigh.log" >&2; exit 1; }
 echo "6809 spec: $MODE applied, 6809.sla rebuilt in $L"
 if [ "$MODE" = full ]; then   # permanent control: every instruction against the 6809 core (about 10 s)
+  grep -q 'Condition decided by a constant' "$G/Ghidra/Features/Decompiler/os/linux_x86_64/decompile" || sh "$H/../build_decompiler.sh" "$G"   # the decompiler's own big-endian bug
   R=$(sh "$H/../bench/semantics_bench.sh" "$G" 6); echo "$R" | cut -c1-300; echo "$R" | grep -q ' 0 opcodes differ' || { echo "instruction semantics still wrong: do not export" >&2; exit 1; }
 fi

@@ -61,10 +61,16 @@ def far_target(bank, a, size):
     """generic far call `jsr 3f:8a05` + 3 inline bytes hi lo bank: the real callee key (bank, addr), or None"""
     o = fo(bank, a + size)
     if o + 3 > L: return None
+    if TAB is not None and rom[o - 2:o] == TAB.to_bytes(2, 'big'):   # the two inline bytes name an entry `hi lo bank` of the fixed bank
+        e = rom[o] << 8 | rom[o + 1]
+        if not 0x8000 <= e <= 0xfffc: return None
+        o = fo(0x3f, e)
     hi, lo, bk = rom[o], rom[o + 1], rom[o + 2]; ad = hi << 8 | lo
     if ad >= 0x8000: return (0x3f, ad)
     return (bk, ad)
 FAR = 0x8a05
+TAB = rom.find(bytes.fromhex('327f3457ee683710ef68ec84dd12a602'), L - 0x8000); TAB = None if TAB < 0 else TAB - L + 0x10000   # call through a table entry of the fixed bank (3f:871d)
+FARN = {FAR: 3, TAB: 2}   # inline bytes of the two wrappers whose callee is named at the call
 def window(bank, a, tgt):
     """key of a direct call: fixed bank, same bank, or the bank chosen just before by `ldb #bank ; jsr set_bank` in the fixed bank (3f:90eb calls bank 18, the developer's monitor: filled with rts)"""
     if tgt >= 0x8000: return (0x3f, tgt)
@@ -113,12 +119,12 @@ def analyse(key):
         elif m in ('pshs', 'leas'): pend = []   # the stack moved: offsets no longer name the arguments
         if sread is not None and sread < len(pend) and a0 != 0 and sread >= 0 and pend[sread] in 'AB': inp.add(pend[sread])   # A/B pushed at entry (pshs a,b) and read back from the stack (`lda ,s`): a register argument (AFM 3f:bd9a)
         inp |= rd - w
-        if m == 'jsr' and tgt == FAR and far_target(bank, a, size) is not None:   # far call: the callee's inputs / outputs are the caller's (per target, not the generic wrapper's)
+        if m == 'jsr' and tgt is not None and tgt in FARN and far_target(bank, a, size) is not None:   # far call: the callee's inputs / outputs are the caller's (per target, not the generic wrapper's)
             fk = want(far_target(bank, a, size))
             cw = OUT[fk] if fk in funcs else ALL
             if fk in funcs: inp |= IN[fk] - w
             wr_any |= cw; w2 = (w | cw) - {'~' + x for x in cw}
-            work.append((a + size + 3, frozenset(w2))); continue
+            work.append((a + size + FARN[tgt], frozenset(w2))); continue
         if m == 'jsr' and tgt in FARJ:   # far jump wrapper: a tail call
             fk = far_target(bank, a, size)
             if fk in funcs: inp |= IN[fk] - w; wr_any |= OUT[fk]
@@ -145,10 +151,11 @@ def analyse(key):
     RUNS.add(key)
     return inp, wr_any - kept, kept
 REG5 = ('A', 'B', 'X', 'Y', 'U'); ORD = ('CC', 'A', 'B', 'DP', 'X', 'Y', 'U', 'PC')
+RDS = {}   # function -> registers whose pushed entry value is read back from the stack (filled by outputs)
 def outputs(key):
     """Registers that do not hold at every exit the value they had at the entry, followed through the stack (`pshs` anywhere, `puls`, `ldx 3,s`, `stb 2,s`) and tfr / exg. None when the walk
     does not finish or finds no exit. A state is the origin of each register ('A' = the entry value of A, None = something else) and of each byte pushed."""
-    bank, a0 = key; st = {}; work = [(a0, ({r: r for r in REG5}, ()))]; n = 0; out = set(); ends = 0
+    bank, a0 = key; st = {}; work = [(a0, ({r: r for r in REG5}, ()))]; n = 0; out = set(); ends = 0; rds = RDS.setdefault(key, set())
     def push(rg, sk, regs):
         add = []
         for x in ORD:
@@ -158,6 +165,7 @@ def outputs(key):
         for x in ORD:
             if x in regs or x in 'AB' and 'D' in regs:
                 v, sk = sk[:SZ[x]], sk[SZ[x]:]
+                if x != 'DP': rds.update(z[0] for z in v if z and z[0] != x)   # pulled into another register (`pshs a,b ... puls x`)
                 if x in rg: rg[x] = v[0][0] if len(v) == SZ[x] and v[0] and all(v[q] == (v[0][0], q) for q in range(SZ[x])) else None
         return sk
     def at(rg, sk, off, x):
@@ -179,7 +187,7 @@ def outputs(key):
             out.update(r for r in REG5 if rg[r] != r)
         def lose(c):
             for r in c: rg[r] = None
-        if m == 'jsr' and tgt == FAR and far_target(bank, a, size) is not None: lose(OUT.get(far_target(bank, a, size), ALL)); work.append((nxt + 3, (rg, sk))); continue
+        if m == 'jsr' and tgt is not None and tgt in FARN and far_target(bank, a, size) is not None: lose(OUT.get(far_target(bank, a, size), ALL)); work.append((nxt + FARN[tgt], (rg, sk))); continue
         if m == 'jsr' and tgt in FARJ: lose(OUT.get(far_target(bank, a, size), ALL)); leave(); ends += 1; continue
         if m in ('bsr', 'jsr', 'lbsr'): lose(ALL if tgt is None else outs_of(window(bank, a, tgt))); work.append((nxt + (INL.get(tgt, 0) if tgt is not None and tgt >= 0x8000 else 0), (rg, sk))); continue
         if m == 'pshs': sk = push(rg, sk, STK[k])
@@ -202,6 +210,9 @@ def outputs(key):
         elif m == 'rti': continue
         else:
             f = FRM.get(k); src = {r: rg[r] for r in REG5}; lose(wr & set(REG5))
+            if f is not None and f[2] and m not in ('clr', 'leas', 'std', 'stx', 'sty', 'stu', 'sta', 'stb', 'sts'):   # the entry value of a register read back from the stack at any depth (`pshs a,b,x,y ; leas -3,s ; ldd 3,s`, Monster Bash 35:4585), or its address taken (`leax ,s`)
+                off = 0 if f[1] else f[0]
+                if off is not None and off >= 0: rds.update(z[0] for z in sk[off:off + (2 if m[-1] in 'dxyu' and not m.startswith('lea') or m in ('cmps', 'lds') else 1)] if z)
             if m == 'lds': sk = ()
             elif f is not None:
                 off, inc, plain = f
@@ -226,7 +237,7 @@ for _ in range(40):
     for k in NEW - set(funcs): funcs[k] = name(k); IN[k] = set(); OUT[k] = set(); changed = True
     for k in funcs:
         if k in SLEEP: continue
-        i, w, kept = analyse(k); o = outputs(k); w = (w if o is None else o - kept) | OUT[k]   # never shrinks: the passes settle
+        i, w, kept = analyse(k); o = outputs(k); i |= RDS[k]; w = (w if o is None else o - kept) | OUT[k]   # never shrinks: the passes settle
         if i != IN[k] or w != OUT[k]: IN[k], OUT[k] = i, w; changed = True
     if not changed and not NEW - set(funcs): break
 else: print('warning: register analysis not settled')
@@ -261,8 +272,8 @@ for key in funcs:
         d = decode(bank, a)
         if d is None: break
         size, m, rd, wr, tgt, sread, pushed = d
-        if m == 'jsr' and tgt == FAR and far_target(bank, a, size) in funcs:   # far call: what the caller reads after it is an output of the real callee
-            OUTS[far_target(bank, a, size)] |= after_call(bank, a + size + 3)
+        if m == 'jsr' and tgt is not None and tgt in FARN and far_target(bank, a, size) in funcs:   # far call: what the caller reads after it is an output of the real callee
+            OUTS[far_target(bank, a, size)] |= after_call(bank, a + size + FARN[tgt])
         if m in ('jsr', 'bsr', 'lbsr') and tgt is not None:
             ck = (0x3f if tgt >= 0x8000 else bank, tgt)
             if ck in funcs:

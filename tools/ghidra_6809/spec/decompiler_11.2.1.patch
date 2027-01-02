@@ -1,0 +1,31 @@
+--- a/transform.cc
++++ b/transform.cc
+@@ -197,6 +197,7 @@
+       if ((bytePos & 7) != 0)
+ 	throw LowlevelError("Varnode piece is not byte aligned");
+       bytePos >>= 3;
++      int4 lsbOffset = bytePos;		// transferVarnodeProperties wants the offset from the least significant byte, whatever the endianness
+       if (vn->getSpace()->isBigEndian())
+ 	bytePos = vn->getSize() - bytePos - byteSize;
+       Address addr = vn->getAddr() + bytePos;
+@@ -205,7 +206,7 @@
+ 	replacement = fd->newVarnode(byteSize,addr);
+       else
+ 	replacement = fd->newVarnodeOut(byteSize, addr, def->replacement);
+-      fd->transferVarnodeProperties(vn,replacement,bytePos);
++      fd->transferVarnodeProperties(vn,replacement,lsbOffset);
+       break;
+     }
+     case TransformVar::constant_iop:
+--- a/coreaction.cc
++++ b/coreaction.cc
+@@ -3526,6 +3526,9 @@
+     if (!cbranch->getIn(1)->isConstant()) continue;
+     uintb val = cbranch->getIn(1)->getOffset();
+     int4 num = ((val!=0)!=cbranch->isBooleanFlip()) ? 0 : 1;
++    ostringstream s;		// Say which condition disappears: "Removing unreachable block" is silent when the block stays reachable another way
++    s << "Condition decided by a constant at 0x" << hex << cbranch->getAddr().getOffset();
++    data.warningHeader(s.str());
+     data.removeBranch(bb,num);
+     count += 1;
+   }

@@ -26,14 +26,14 @@ public class WpcSetup extends GhidraScript {
     rom = Files.readAllBytes(Paths.get(args[0]));
     mem = currentProgram.getMemory(); sp = currentProgram.getAddressFactory().getDefaultAddressSpace();
     for (MemoryBlock b : mem.getBlocks()) mem.removeBlock(b, monitor);
-    // WPC_FAR_THUNK=<hex far wrapper address, e.g. 8a05>: each distinct far-call target gets a one-byte `rts` thunk function in 0x3800-0x3bff (DMD windows, never used as code),
+    // WPC_FAR_THUNK=<hex far wrapper address, e.g. 8a05>: each distinct far-call target gets a one-byte `rts` thunk function in 0x3400-0x3bff (DMD windows, never used as code),
     // thunked to the real banked function, and every `jsr <wrapper> hi lo bank` is rewritten (in the analysis image only) to `jsr <thunk>`: the decompiler then uses the target's own prototype (register outputs).
     String farEnv = System.getenv("WPC_FAR_THUNK"); int farAddr = (farEnv == null || farEnv.isEmpty()) ? -1 : Integer.parseInt(farEnv, 16);
     if (farAddr < 0) { MemoryBlock ram = mem.createUninitializedBlock("RAM", a(0x0000), 0x3fb0, false); ram.setWrite(true); ram.setExecute(false); }
     else {
-      MemoryBlock r1 = mem.createUninitializedBlock("RAM", a(0x0000), 0x3800, false); r1.setWrite(true); r1.setExecute(false);
-      byte[] rt = new byte[0x400]; Arrays.fill(rt, (byte) 0x39);
-      MemoryBlock th = mem.createInitializedBlock("THUNK", a(0x3800), new ByteArrayInputStream(rt), 0x400, monitor, false); th.setExecute(true);
+      MemoryBlock r1 = mem.createUninitializedBlock("RAM", a(0x0000), 0x3400, false); r1.setWrite(true); r1.setExecute(false);
+      byte[] rt = new byte[0x800]; Arrays.fill(rt, (byte) 0x39);
+      MemoryBlock th = mem.createInitializedBlock("THUNK", a(0x3400), new ByteArrayInputStream(rt), 0x800, monitor, false); th.setExecute(true);
       MemoryBlock r2 = mem.createUninitializedBlock("RAM2", a(0x3c00), 0x3b0, false); r2.setWrite(true); r2.setExecute(false);
     }
     MemoryBlock io = mem.createUninitializedBlock("WPC_IO", a(0x3fb0), 0x50, false); io.setWrite(true); io.setVolatile(true);
@@ -83,14 +83,23 @@ public class WpcSetup extends GhidraScript {
       }
     }
     Map<String, Integer> thunkIdx = new LinkedHashMap<>(); int thunkSites = 0;
+    // The call through a table entry of the fixed bank (3f:871d on MM, AFM and Monster Bash: two inline bytes = address of an entry `hi lo bank`) is found by its first bytes and resolved the same way: its target's
+    // own arguments show in the C instead of a generic wrapper's (Monster Bash 3a:581a: the computed D was lost). The far jump (`jump3` in inline.csv) too.
+    int tabAddr = -1; { byte[] sg = { 0x32, 0x7f, 0x34, 0x57, (byte) 0xee, 0x68, 0x37, 0x10, (byte) 0xef, 0x68, (byte) 0xec, (byte) 0x84, (byte) 0xdd, 0x12, (byte) 0xa6, 0x02 };
+      for (int q = rom.length - 0x8000; q + sg.length <= rom.length && tabAddr < 0; q++) { int z = 0; while (z < sg.length && rom[q + z] == sg[z]) z++; if (z == sg.length) tabAddr = q - rom.length + 0x10000; } }
+    if (tabAddr >= 0) println("call through a table entry of the fixed bank: " + Integer.toHexString(tabAddr));
     if (farAddr >= 0) for (int i = 0; i < siteAt.size(); i++) {
-      if (siteT.get(i) != farAddr) continue; Address site = siteAt.get(i);
+      boolean tab = siteT.get(i) == tabAddr, fj = noret.contains(siteT.get(i)) && siteN.get(i) == 3; if (siteT.get(i) != farAddr && !tab && !fj) continue; Address site = siteAt.get(i);
       try {
+        if (tab) { int e = ((getByte(site.add(3)) & 0xff) << 8) | (getByte(site.add(4)) & 0xff); if (e < 0x8000 || e > 0xfffc) continue; int q = rom.length - 0x10000 + e, ea = ((rom[q] & 0xff) << 8) | (rom[q + 1] & 0xff), eb = rom[q + 2] & 0xff;
+          if (ea < 0x4000 || (ea < 0x8000 && !bankBase.containsKey(eb))) continue; String key = (ea >= 0x8000 ? 0x3f : eb) + ":" + ea; Integer ix = thunkIdx.get(key);
+          if (ix == null) { if (thunkIdx.size() >= 0x800) continue; ix = thunkIdx.size(); thunkIdx.put(key, ix); }
+          int th = 0x3400 + ix; mem.setByte(site.add(1), (byte) (th >> 8)); mem.setByte(site.add(2), (byte) (th & 0xff)); thunkSites++; continue; }
         int ta = ((getByte(site.add(3)) & 0xff) << 8) | (getByte(site.add(4)) & 0xff); int tb = getByte(site.add(5)) & 0xff;
         if (ta < 0x4000 || (ta < 0x8000 && !bankBase.containsKey(tb))) continue;
         String key = (ta >= 0x8000 ? 0x3f : tb) + ":" + ta; Integer ix = thunkIdx.get(key);
-        if (ix == null) { if (thunkIdx.size() >= 0x400) continue; ix = thunkIdx.size(); thunkIdx.put(key, ix); }
-        int th = 0x3800 + ix; mem.setByte(site.add(1), (byte) (th >> 8)); mem.setByte(site.add(2), (byte) (th & 0xff)); thunkSites++;
+        if (ix == null) { if (thunkIdx.size() >= 0x800) continue; ix = thunkIdx.size(); thunkIdx.put(key, ix); }
+        int th = 0x3400 + ix; mem.setByte(site.add(1), (byte) (th >> 8)); mem.setByte(site.add(2), (byte) (th & 0xff)); thunkSites++;
       } catch (Exception e) { println("thunk rewrite failed " + site + ": " + e); }
     }
     for (int i = 0; i < siteAt.size(); i++) {
@@ -139,12 +148,12 @@ public class WpcSetup extends GhidraScript {
         Address tgt = ta >= 0x8000 ? a(ta) : bankBase.get(bank).getNewAddress(ta);
         Function tf = getFunctionAt(tgt);
         if (tf == null) { disassemble(tgt); tf = createFunction(tgt, ta >= 0x8000 ? null : String.format("b%02x_%04x", bank, ta)); }
-        Address ta2 = a(0x3800 + e.getValue()); disassemble(ta2);
+        Address ta2 = a(0x3400 + e.getValue()); disassemble(ta2);
         Function f = createFunction(ta2, String.format("far_%02x_%04x", bank, ta));
         if (f != null && tf != null) f.setThunkedFunction(tf);
       } catch (Exception ex) { println("thunk function failed " + e.getKey() + ": " + ex); }
     }
-    println("far thunks " + thunkIdx.size() + ", sites rewritten " + thunkSites);
+    if (thunkIdx.size() >= 0x800) println("FAR THUNKS FULL: some far calls stay generic"); println("far thunks " + thunkIdx.size() + ", sites rewritten " + thunkSites);
     // labels: space(fix|ram|io|<bank hex>),hex address,name[,comment]
     if (args.length > 2 && !args[2].equals("-")) for (String line : Files.readAllLines(Paths.get(args[2]))) {
       String[] p = line.split(",", 4); if (p.length < 3 || p[0].equals("space")) continue;

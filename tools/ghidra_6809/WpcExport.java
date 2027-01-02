@@ -17,6 +17,12 @@ import java.nio.file.*;
 public class WpcExport extends GhidraScript {
   String rg(Function f) { StringBuilder b = new StringBuilder(); for (AddressRange r : f.getBody()) b.append(b.length() > 0 ? " " : "").append(r.getMinAddress()).append("-").append(r.getMaxAddress()); return b.toString(); }
   /** parameters of c as variables; half = null: as they are, "": without D, "A" / "B": D replaced by that half. */
+  /** Conditional branches of the routine with no branch left in the decompiled p-code: the decompiler took their condition for a constant, with or without a "Removing unreachable block" warning. */
+  java.util.List<Address> folded(DecompileResults r, Function f) { java.util.Set<Address> have = new java.util.HashSet<>(); java.util.List<Address> l = new java.util.ArrayList<>(); if (r == null || r.getHighFunction() == null) return l;
+    java.util.Iterator<ghidra.program.model.pcode.PcodeOpAST> it = r.getHighFunction().getPcodeOps(); while (it.hasNext()) { ghidra.program.model.pcode.PcodeOp o = it.next(); if (o.getOpcode() == ghidra.program.model.pcode.PcodeOp.CBRANCH) have.add(o.getSeqnum().getTarget()); }
+    for (Instruction i : currentProgram.getListing().getInstructions(f.getBody(), true)) if (i.getFlowType().isConditional() && i.getFlowType().isJump() && i.getFallThrough() != null && i.getFlows().length == 1 && !i.getFlows()[0].equals(i.getFallThrough()) && !have.contains(i.getAddress())) l.add(i.getAddress());
+    return l; }
+  int lost(DecompileResults r, Function f) { return r.getDecompiledFunction().getC().split("Removing unreachable").length - 1 + folded(r, f).size(); }
   java.util.List<Variable> pv(Function c, String half) throws Exception { java.util.List<Variable> l = new java.util.ArrayList<>();
     for (Parameter q : c.getParameters()) { Register g = q.getRegister(); boolean d = g != null && g.getName().equals("D"); if (d && half != null) { if (!half.isEmpty()) l.add(new ParameterImpl("in_" + half, ByteDataType.dataType, currentProgram.getRegister(half), currentProgram)); continue; } l.add(new ParameterImpl(q.getName(), q.getDataType(), q.getVariableStorage(), currentProgram)); }
     return l; }
@@ -41,7 +47,7 @@ public class WpcExport extends GhidraScript {
         ci.setFlowOverride(FlowOverride.NONE); ov++; Function c = getFunctionContaining(ci.getAddress()); if (c != null) callers.add(c); }   // the analyzer also turns each call of a marked function into a call-return
       for (Function c : callers) { try { ghidra.app.cmd.function.CreateFunctionCmd.fixupFunctionBody(currentProgram, c, monitor); } catch (Exception ex) { println("body not rebuilt: " + c.getEntryPoint() + " " + ex); } }
       println("no-return marks cleared: " + cl + ", calls given back their fall-through: " + ov + ", callers rebuilt: " + callers.size()); }
-    DecompInterface di = new DecompInterface(); DecompileOptions o = new DecompileOptions(); o.setPRECommentIncluded(true); o.setEOLCommentIncluded(true); di.setOptions(o); di.toggleCCode(true); di.toggleSyntaxTree(false); di.openProgram(currentProgram);
+    DecompInterface di = new DecompInterface(); DecompileOptions o = new DecompileOptions(); o.setPRECommentIncluded(true); o.setEOLCommentIncluded(true); di.setOptions(o); di.toggleCCode(true); di.toggleSyntaxTree(true); di.openProgram(currentProgram);
     int n = 0, bad = 0; java.util.List<String> cuts = new java.util.ArrayList<>();
     // env WPC_REG_PARAMS = file `entry,regs` made by wpc_regargs.py: declare the registers a function reads before writing (D = A and/or B, X, Y, U) as its parameters BEFORE any decompile,
     // so every call site passes them (`lda #0x55 ; jsr c133` -> call_c133(0x55..) instead of call_c133(); AFM 1.13b 3f:bd9a)
@@ -78,14 +84,18 @@ public class WpcExport extends GhidraScript {
     }
     // A routine that answers by the carry but whose callers are not seen to read it (reached through a table, or the test comes after another call) was declared void: its C was empty (Monster Bash 36:4b92, 36:4d54, 33:43b9: 160 routines).
     // Return CC when the code sets the carry on purpose (`orcc #1`, `andcc #fe`), or when the C of a small routine is empty although it has instructions.
-    if (rp != null) { int c1 = 0, c2 = 0; java.util.regex.Pattern empty = java.util.regex.Pattern.compile("\\)\\s*\\{\\s*(return;)?\\s*\\}\\s*$");
+    if (rp != null) { int c1 = 0, c2 = 0, c3 = 0; java.util.regex.Pattern empty = java.util.regex.Pattern.compile("\\)\\s*\\{\\s*(return;)?\\s*\\}\\s*$");
       for (Function f : l.getFunctions(true)) { if (f.isThunk() || !f.getReturn().getVariableStorage().isVoidStorage()) continue; boolean carry = false; int work = 0;
         for (Instruction ins : l.getInstructions(f.getBody(), true)) { byte[] b = ins.getBytes(); int op = b[0] & 0xff; if (b.length == 2 && (op == 0x1a && (b[1] & 1) == 1 || op == 0x1c && (b[1] & 1) == 0)) carry = true; if (op != 0x39 && op != 0x34 && op != 0x35 && op != 0x12 && op != 0x20 && op != 0x7e) work++; }
         if (work == 0) continue; boolean em = false;
+        if (!carry) {   // flags set by arithmetic as the answer of a routine called through a table only (Monster Bash 34:777f: `lda $06fc ; suba #10 ; suba #1 ; puls a,pc`): without the flags as return value a test disappears
+          DecompileResults r0 = di.decompileFunction(f, 20, monitor); int l0 = r0 != null && r0.decompileCompleted() ? lost(r0, f) : 0;
+          if (l0 > 0) { f.setReturn(new Undefined1DataType(), new VariableStorage(currentProgram, currentProgram.getRegister("CC")), SourceType.USER_DEFINED); DecompileResults r1 = di.decompileFunction(f, 20, monitor);
+            if (r1 != null && r1.decompileCompleted() && lost(r1, f) < l0) { c3++; continue; } f.setReturn(VoidDataType.dataType, VariableStorage.VOID_STORAGE, SourceType.USER_DEFINED); } }
         if (!carry) { if (f.getBody().getNumAddresses() > 80) continue; DecompileResults r = di.decompileFunction(f, 20, monitor); em = r != null && r.decompileCompleted() && empty.matcher(r.getDecompiledFunction().getC()).find(); if (!em) continue; }
         Register cc = currentProgram.getRegister("CC"); f.setReturn(new Undefined1DataType(), new VariableStorage(currentProgram, cc), SourceType.USER_DEFINED);
         if (em) { DecompileResults r = di.decompileFunction(f, 20, monitor); String c = r != null && r.decompileCompleted() ? r.getDecompiledFunction().getC() : ""; if (c.isEmpty() || java.util.regex.Pattern.compile("return \\w*CC;").matcher(c).find()) { f.setReturn(VoidDataType.dataType, VariableStorage.VOID_STORAGE, SourceType.USER_DEFINED); continue; } c2++; } else c1++; }
-      println("carry declared as the answer: " + c1 + " routines that set it, " + c2 + " whose C was empty"); }
+      println("carry declared as the answer: " + c1 + " routines that set it, " + c2 + " whose C was empty, " + c3 + " whose test disappeared"); }
     try (PrintWriter w = new PrintWriter(new FileWriter(out)); PrintWriter fc = new PrintWriter(new FileWriter(out + ".functions.csv"))) {
       fc.println("entry,name,bytes,decompiled,ranges");   // ranges: the body as `start-end` pieces separated by blanks (an address cited in a rule can lie inside a routine)
       for (Function f : l.getFunctions(true)) {
@@ -106,16 +116,16 @@ public class WpcExport extends GhidraScript {
         // Retry for blocks removed as unreachable: an argument D that the callee only passes through (half of D kept) can make the decompiler take the other half for the constant 0, and a whole loop goes (Monster Bash 30:5219,
         // `jsr 86bd` after a loop on A). Decompile once more without that argument on the callees, keep the result when fewer blocks are removed.
         // Same fold when D is declared whole but only A or B is an input and the other half is a loop counter (Monster Bash 36:4b51, its own argument; 34:749a, the argument `lda #8` of its callee): try A alone, then B alone, on the function and on each callee.
-        if (ok) { int u0 = r.getDecompiledFunction().getC().split("Removing unreachable").length - 1;
+        if (ok) { int u0 = lost(r, f);
           if (u0 > 0) { cut++; int u1 = u0; java.util.Map<Function, java.util.List<Variable>> old = new java.util.LinkedHashMap<>(); StringBuilder how = new StringBuilder();
             java.util.Set<Function> cs = new java.util.LinkedHashSet<>(); cs.add(f); for (Function c : f.getCalledFunctions(monitor)) cs.add(c.isThunk() ? c.getThunkedFunction(true) : c); if (cs.size() > 40) cs.clear();
             for (int ps = 0; ps < 3 && u1 > 0; ps++) for (Function c : cs) { if (u1 == 0) break; if (ps == 0 && (c.equals(f) || !thru.contains(c.getEntryPoint()))) continue;
               java.util.List<Variable> a = pv(c, null); boolean d = false; for (Variable v : a) if (v.getRegister() != null && v.getRegister().getName().equals("D")) d = true; if (!d) continue; String half = ps == 0 ? "" : ps == 1 ? "A" : "B";
               java.util.List<Variable> full = pv(c, null); c.replaceParameters(pv(c, half), Function.FunctionUpdateType.CUSTOM_STORAGE, true, SourceType.USER_DEFINED);
-              DecompileResults r2 = di.decompileFunction(f, 60, monitor); int u2 = r2 != null && r2.decompileCompleted() ? r2.getDecompiledFunction().getC().split("Removing unreachable").length - 1 : 99;
+              DecompileResults r2 = di.decompileFunction(f, 60, monitor); int u2 = r2 != null && r2.decompileCompleted() ? lost(r2, f) : 999;
               if (u2 < u1) { r = r2; u1 = u2; old.putIfAbsent(c, full); how.append(" ").append(c.getEntryPoint()).append(ps == 0 ? " without D" : " D read as " + half); } else c.replaceParameters(full, Function.FunctionUpdateType.CUSTOM_STORAGE, true, SourceType.USER_DEFINED); }
             for (Function c : old.keySet()) c.replaceParameters(old.get(c), Function.FunctionUpdateType.CUSTOM_STORAGE, true, SourceType.USER_DEFINED);
-            if (u1 < u0) { mended++; retried = "/* retry: removed blocks " + u0 + " -> " + u1 + ", argument D changed for this decompile:" + how + " */\n"; } } }
+            if (u1 < u0) { mended++; retried = "/* retry: removed blocks and folded branches " + u0 + " -> " + u1 + ", argument D changed for this decompile:" + how + " */\n"; } } }
         w.println("// ==== " + f.getEntryPoint() + " " + f.getName());
         if (ok) { w.print(retried); String cs = r.getDecompiledFunction().getC(); w.println(cs);
           // the decompiler drops some pre-comments (merged statements, duplicated tails): list every inline-argument site of the body when the C shows fewer `args` comments than the listing has
@@ -126,6 +136,7 @@ public class WpcExport extends GhidraScript {
           for (Instruction ins : l.getInstructions(f.getBody(), true)) w.println("// " + ins.getAddress() + "  " + ins.toString());
           w.println(); bad++; }
         if (ok) { String cs = r.getDecompiledFunction().getC();   // controls: code that the C does not show
+          for (Address q : folded(r, f)) cuts.add(f.getEntryPoint() + "," + q + ",conditional branch folded," + getInstructionAt(q));
           for (Instruction ins : l.getInstructions(f.getBody(), true)) { Address ia = ins.getAddress(); boolean call = ins.getMnemonicString().toLowerCase().matches("l?[jb]sr"); String pc = l.getComment(CodeUnit.PRE_COMMENT, ia);
             if (call && (pc == null || !pc.startsWith("jump_args"))) { Address nx = ins.getFallThrough();
               if (nx == null) cuts.add(f.getEntryPoint() + "," + ia + ",call without fall-through,");
