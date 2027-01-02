@@ -2,7 +2,7 @@
 
 **Why.** Ghidra's auto-analysis finds a function only from a direct call to it. A banked 6809 ROM breaks that three ways: the CPU sees one 16 KB bank at a time, so code in other banks is raw data; effects, lamp shows and tasks are launched through *inline far pointers* (`JSR far_call ; .dw addr ; .db bank`, `JSR task_create ; .dw id, addr ; .db bank`) that Ghidra reads as opcodes; and calls whose site carries inline arguments never turn their target into a function. On Medieval Madness 1.09c this cost about 200 functions made by hand over eight commits (1,528 to 1,736), and each wrapper length had to be measured in an emulator. Everything below is read from the ROM bytes alone: no emulator, no hand-made list.
 
-**Tools** (`tools/ghidra_6809/`, run with `run_wpc_ghidra.sh GHIDRA_DIR ROM WORK_DIR [LABELS]`, Ghidra 11.2.1 after `install_fix.sh`, python3 + capstone):
+**Tools** (`tools/ghidra_6809/`, run with `run_wpc_ghidra.sh GHIDRA_DIR ROM WORK_DIR [LABELS]`, Ghidra 11.2.1 after `install_fix.sh` (which also rebuilds the decompiler: g++, make, bison, flex), python3 + capstone):
 
 | Step | File | What it does |
 |---|---|---|

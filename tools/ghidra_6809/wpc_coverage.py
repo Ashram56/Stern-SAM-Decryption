@@ -15,6 +15,7 @@ def gap_is_code(R, bank, a, n):
     """the whole gap decodes without an illegal opcode, ends exactly on a terminator and holds >= 4 instructions."""
     try: o = R.off(bank, a)
     except KeyError: return False
+    if n >= 16 and len(set(R.d[o:o + n])) == 1: return False      # one repeated byte (AFM bank 0x18: 16 383 x 0x39 = rts fill of an unused bank): padding, never a missed function
     k = 0; last = None; cnt = 0
     for i in R.md.disasm(R.d[o:o + n], a):
         k += i.size; last = i; cnt += 1
