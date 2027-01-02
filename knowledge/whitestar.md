@@ -57,3 +57,13 @@ The goal is not zero bytes: a ROM keeps dead code, unused texts and pictures. It
 
 Control games worth having besides one per rule: every award of a grid (force all of a line but one item, let the ROM award it), every result of a random draw (the draw depends on the instant: fork the same state with
 different waits until each result has come out), the end of each mode, and four players. While a timed mode waits, pulse a harmless switch every few seconds, or the ROM starts its ball search.
+
+## 6. Controls of the common WPC tool, ported (e4c10ff, 2027-01-02)
+
+The Whitestar scripts are not the WPC ones, so "the common tool was updated" says nothing about a Whitestar export: port the **controls**, export again, compare with `wpc_export_diff.py`.
+
+- **Empty routines: the answer is not always the carry.** After the carry, try the registers the routine writes, in the order Y, X, U, D, B, A: a table lookup (`ldy b,y ; rts`) then shows its pointer and every caller shows where it
+  reads and writes. Declare it with `updateFunction(..., CUSTOM_STORAGE, ...)` in one call; `setReturn` alone on a void routine is ignored for X, Y and U.
+- **ARM sound firmware: instructions decoded but held by no function.** The prologue scan (`stmfd sp!`) misses leaf routines reached through the script opcode table. Make a function at each start, and drop the ones that run
+  into bytes that do not decode. Any game that ships the same sound firmware has the same gap: check its export.
+- List the comments the decompiler drops (merged statements) after the routine, or an annotated argument goes missing without notice.
