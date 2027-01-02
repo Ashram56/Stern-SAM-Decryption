@@ -173,3 +173,16 @@ The jump targets left are in data read as code (graphics banks, overlapped bytes
 **Cause.** `wpc_regargs.py` declares as results only the registers that callers are seen to read. A test reached through a table, or whose caller reads the carry later, was declared void, and the decompiler drops a result nobody gets.
 **Fix.** `WpcExport.java` declares CC as the result when the routine sets the carry on purpose (`orcc #1`, `andcc #fe`), or when its C is empty although it has instructions and CC makes the answer appear.
 **Control.** Empty routines: Monster Bash 160 -> 83, AFM 77 -> 27; those left are a lone `rts` or save and restore registers. All other counts unchanged on the three games.
+
+## Twenty-ninth fix: code decoded but held by no function, shared ends, return through Y (2027-01-02)
+**Symptom.** Instructions that are decoded, sometimes reached by a jump, but printed in no C: 165 routines on Monster Bash, about 60 on AFM and Medieval Madness. No failure and no gap line: only a list of instructions outside every function shows them.
+**Causes and fixes** (`WpcSeeds.java`).
+1. The gap pass refused a candidate that runs out of its gap into code decoded before. It now accepts it (`fillGaps`), provided the result is sound (`sane`).
+2. Blocks left after the splits were healed: `adoptOrphans` makes them functions, or gives them back to the routine that jumps to them.
+3. A shared end that closes the stack frame its caller opened must not become a function: the caller loses its locals and its carry answer (Monster Bash 3f:cd61 + cd7d, 185 bytes cut to 10). `dropFrameTails` measures the stack from the jump target; if it pops more than it pushed, the jump stays a plain jump and the end is printed in each routine that reaches it.
+4. `ldy #next ; jmp test ; next:` (WPC reset, before the RAM is trusted; the test ends with `jmp ,y`): `next` is referred to by nobody. `returnsThroughY` decodes it. On the three WPC-95 games this is 3f:8eb4, and the cold start hangs on it.
+5. Graphics, samples or text read as code (a branch or a fall through into bytes that do not decode), reached by nothing else: `dropBroken`. Defined data after a call is its inline argument and is not a sign of it.
+6. Entries named only by a dispatch table (`ldx #T ; asla ; jsr [a,x]`, or `asla ; ldx #T ; ldx a,x ; jsr ,x`): the OS blitters (16 per game, 3f:f0bc.. on AFM) were entered at wrong addresses, because a table of graphics happened to hold a value inside them (AFM f49f instead of f46b). `wpc_analyze.py` (`dispatch_tables`) reads the tables from the instruction that uses them and gives the words as real entries.
+**Trap.** "No instruction at the target" is not "data": a first version of `dropBroken` removed the interrupt handler 3f:dc79, because of an inline argument byte. Try to decode the target before you judge it.
+**Control.** `wpc_export_diff.py OLD.c NEW.c out.csv` lists the routines that are new, gone or changed between two exports, so that only those are read again.
+**Result.** AFM 4,437 functions, Monster Bash 5,277, Medieval Madness 4,757, 0 failures on the three; no text, position or effect of AFM lost. "Bad instruction" left in 1, 1 and 3 routines, all data.

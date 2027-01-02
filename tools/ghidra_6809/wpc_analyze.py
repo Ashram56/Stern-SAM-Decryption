@@ -220,6 +220,29 @@ def direct_calls(R):
         out[(b, t)] = 'jsr %d site(s) first %02x:%04x' % (len(s), *sorted(s)[0])
     return out
 
+def dispatch_tables(A):
+    """Computed dispatch: `ldx #T ; [deca] ; asla ; jsr/jmp [a,x]` (also y, u, aslb) or `asla ; ldx #T ; ldx a,x ; jsr ,x`. The words at T are entries, up to the first target above T."""
+    n=len(A); out={}
+    def off(b,a): return n-0x8000+a-0x8000 if a>=0x8000 else b*0x4000+a-0x4000
+    nb=(n-0x8000)>>14
+    pats=[(rb'(?:\x8e|\x10\x8e|\xce)([\x40-\xff].)(?:\x4a|\x5a)?(?:\x48|\x58)(?:\xad|\x6e)[\x95\x96\xb5\xb6\xd5\xd6]',1),(rb'\x48\x8e([\x40-\xff].)\xae\x86(?:\xad|\x6e)\x84',1)]
+    for p,_ in pats:
+        for m in re.finditer(p,A,re.S):
+            o=m.start(); fixed=o>=n-0x8000; b=0x3f if fixed else o>>14; site=(o-(n-0x8000)+0x8000) if fixed else 0x4000+(o&0x3fff)
+            T=m[1][0]<<8|m[1][1]
+            if fixed and T<0x8000: continue
+            lim=0x10000 if T>=0x8000 else 0x8000; end=lim; i=0; es=[]
+            while T+2*i+1<end and i<64:
+                q=off(b,T+2*i); v=A[q]<<8|A[q+1]
+                ok = v>=0x8000 or (0x4000<=v<0x8000 and b!=0x3f and T<0x8000)
+                if not ok or v>=0xfff0:
+                    if i==0: i+=1; continue
+                    break
+                if v>T and (v>=0x8000)==(T>=0x8000): end=min(end,v)
+                es.append((i,v)); i+=1
+            if len([v for _,v in es])<2: continue
+            for i,v in es: out.setdefault((0x3f if v>=0x8000 else b,v),'registry entry, dispatch table %02x:%04x[%d] read at %02x:%04x'%(b if T<0x8000 else 0x3f,T,i,b,site))
+    return out
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('rom'); ap.add_argument('out'); ap.add_argument('--no-tables', action='store_true', help='do not seed code pointers found in data tables (WpcSeeds.java applies them only to already-decoded code or to clean functions)')
     ap.add_argument('--direct', action='store_true', help='also seed every jsr/jmp target found by a byte scan (noisy; WpcSeeds.java already creates the targets of decoded call sites)')
@@ -251,7 +274,8 @@ def main():
         print('bank-local inline wrapper %02x:%04x, %d bytes, %d calls' % (bk, t, n, c))
     s2 = data_pointers(R, a.min_run, set(s1)) if not a.no_tables else {}
     s3 = direct_calls(R) if a.direct else {}; print('direct jsr/jmp targets', len(s3))
-    seeds = dict(s1); [seeds.setdefault(k, v) for k, v in s3.items()]; [seeds.setdefault(k, v) for k, v in s2.items()]
+    s4 = dispatch_tables(load(a.rom)); print('dispatch table entries', len(s4))
+    seeds = dict(s1); [seeds.__setitem__(k, v) for k, v in s4.items()]; [seeds.setdefault(k, v) for k, v in s3.items()]; [seeds.setdefault(k, v) for k, v in s2.items()]
     w = csv.writer(open(os.path.join(a.out, 'seeds.csv'), 'w', newline=''))
     for (b, ad), src in sorted(seeds.items()): w.writerow(['fix' if b == 0x3f or ad >= 0x8000 else '%02x' % b, '%04x' % ad, src])
     print('seeds', len(seeds), '(call-site pointers %d, data tables %d)' % (len(s1), len(s2)))
